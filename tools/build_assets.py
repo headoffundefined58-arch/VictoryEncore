@@ -1,8 +1,8 @@
 """Generate VictoryEncore data assets from the user's VioLens ESL and Skyrim.esm.
 
 Outputs (under data/):
-  Sound/SFX/VictoryEncore/intro.wav   - 20s build-up demo track (120 BPM)
-  Sound/SFX/VictoryEncore/dance.wav   - 12s loopable dance demo track (120 BPM)
+  Sound/SFX/VictoryEncore/showcase.wav - ONE continuous track: 20s intro build-up
+                                         flowing into 12s dance groove (120 BPM)
   SKSE/Plugins/VictoryEncore/killmoves.txt - ENAM event names from Violens AE.esl
   VictoryEncore.esl - SNDR (music) + IMAD (fade/dim) records
 """
@@ -169,8 +169,7 @@ def build_esl(sndr_subs, imad_templates, ligh_subs):
         body = b"".join(make_sub(k, v) for k, v in subs)
         return make_record(b"SNDR", fid, body)
 
-    records.append(sndr(0x000, "VE_IntroMusic", "Data\\Sound\\SFX\\VictoryEncore\\intro.wav"))
-    records.append(sndr(0x001, "VE_DanceMusic", "Data\\Sound\\SFX\\VictoryEncore\\dance.wav"))
+    records.append(sndr(0x000, "VE_ShowcaseMusic", "Data\\Sound\\SFX\\VictoryEncore\\showcase.wav"))
 
     def imad(fid, edid, template, mutate):
         subs = list(template)
@@ -268,9 +267,9 @@ def build_esl(sndr_subs, imad_templates, ligh_subs):
     records.append(ligh(0x008, "VE_StageFill", (1.00, 0.25, 0.70), 700))
 
     groups = [
-        make_group(b"SNDR", records[:2]),
-        make_group(b"IMAD", records[2:6]),
-        make_group(b"LIGH", records[6:]),
+        make_group(b"SNDR", records[:1]),
+        make_group(b"IMAD", records[1:5]),
+        make_group(b"LIGH", records[5:]),
     ]
     tes4_body = b"".join([
         make_sub(b"HEDR", struct.pack("<fii", 1.71, len(records), 0x800)),
@@ -319,12 +318,15 @@ def synth_wav(path, duration, bpm, kind):
                 math.sin(2 * math.pi * freq * t) + 0.25 * math.sin(4 * math.pi * freq * t))
         return f
 
-    if kind == "intro":
-        # 20s riser: beat builds in layers, pitch rises, noise swell into final drop.
-        nbeats = int(duration / beat)
+    if kind in ("showcase", "intro"):
+        # Intro build-up: beat layers in, pitch rises, noise swells into the drop.
+        # For "showcase" this occupies the first intro_len seconds of ONE file.
+        intro_len = 20.0 if kind == "showcase" else duration
+        intro_samples = int(intro_len * rate)
+        nbeats = int(intro_len / beat)
         for b in range(nbeats):
             t0 = b * beat
-            prog = t0 / duration
+            prog = t0 / intro_len
             if b % 2 == 0:
                 add(t0, 0.25, lambda t, l, p=prog: kick(t, l) * (0.35 + 0.65 * p))
             if prog > 0.35 and b % 2 == 1:
@@ -334,20 +336,25 @@ def synth_wav(path, duration, bpm, kind):
             if prog > 0.20:
                 freq = 110.0 * (2 ** ((b % 8) / 12.0)) * (1.0 + 0.6 * prog)
                 add(t0, beat * 0.9, tone(freq, 0.11 + 0.08 * prog, 4.0))
-        # continuous rising noise/whoosh
-        for i in range(total):
+        # continuous rising noise/whoosh, ending smoothly at intro_len
+        for i in range(min(total, intro_samples)):
             t = i / rate
-            p = t / duration
+            p = t / intro_len
             samples[i] += (p ** 2.2) * 0.12 * rng.uniform(-1, 1)
-        # final impact
-        add(duration - 0.7, 0.7, tone(55.0, 0.35, 5.0))
-    else:
-        # 12s loopable 4/4 groove (24 beats at 120 BPM, 6 bars).
-        nbeats = int(duration / beat)
+        # drop impact on the downbeat where the dance begins (no gap / no cut)
+        add(intro_len - 0.04, 0.7, tone(55.0, 0.35, 5.0))
+        add(intro_len, 0.26, kick)
+
+    if kind in ("showcase", "dance"):
+        # 4/4 dance groove. For "showcase" it runs from intro_len to the end,
+        # on the same sample buffer so the music is never split or restarted.
+        start = 20.0 if kind == "showcase" else 0.0
+        nbeats = int((duration - start) / beat)
         notes = [220.0, 261.63, 293.66, 329.63, 293.66, 261.63, 246.94, 220.0]
         for b in range(nbeats):
-            t0 = b * beat
-            add(t0, 0.26, kick)
+            t0 = start + b * beat
+            if b > 0:
+                add(t0, 0.26, kick)
             if b % 2 == 1:
                 add(t0, 0.18, snare)
             for s in range(4):
@@ -374,8 +381,11 @@ def main():
     events = extract_killmove_events()
     sndr, imad, ligh = get_vanilla_templates()
     build_esl(sndr, imad, ligh)
-    synth_wav(os.path.join(SOUND_DIR, "intro.wav"), 20.0, 120, "intro")
-    synth_wav(os.path.join(SOUND_DIR, "dance.wav"), 12.0, 120, "dance")
+    for old in ("intro.wav", "dance.wav"):
+        p = os.path.join(SOUND_DIR, old)
+        if os.path.exists(p):
+            os.remove(p)
+    synth_wav(os.path.join(SOUND_DIR, "showcase.wav"), 32.0, 120, "showcase")
     # sanity: check ESL parses cleanly (GRUP size = sum of child record sizes)
     d = open(os.path.join(DATA, "VictoryEncore.esl"), "rb").read()
     off = 0

@@ -31,6 +31,7 @@ namespace
 	constexpr RE::FormID kVanillaFadeUp = 0xF756E;
 
 	constexpr std::size_t kMaxCaptured = 64;
+	constexpr float kBlackoutDuration = 0.55f;
 
 	std::string Lower(std::string a_value)
 	{
@@ -284,7 +285,9 @@ namespace VE
 		}
 
 		// Build the replay list from captured killmove animations, repeating it
-		// until the montage reaches MontageMinDuration (default 20 s).
+		// until the montage covers the intro (default 20 s). Music is ONE
+		// continuous track that starts here and is never cut at blackout/dance.
+		const float montageTarget = std::max(1.0f, cfg.introDuration - kBlackoutDuration);
 		std::vector<std::string> source = captured;
 		if (source.empty()) {
 			// Fallback to a handful of VioLens events so the montage is never empty.
@@ -303,7 +306,7 @@ namespace VE
 		plan.clear();
 		float total = 0.0f;
 		std::size_t idx = 0;
-		while (total < cfg.montageMinDuration && plan.size() < 64) {
+		while (total < montageTarget && plan.size() < 64) {
 			plan.push_back(source[idx % source.size()]);
 			total += cfg.killSegmentDuration;
 			++idx;
@@ -312,7 +315,8 @@ namespace VE
 		segmentTimer = cfg.killSegmentDuration;
 		phase = Phase::kMontage;
 		phaseTime = 0.0f;
-		introMusicTimer = 0.0f;
+		montageTime = 0.0f;
+		musicTimer = 0.0f;
 		encoreRequested = false;
 		encoreCount = 0;
 		lastEncoreKeyTime = -100.0f;
@@ -326,11 +330,12 @@ namespace VE
 		if (imodStageDim) {
 			RE::ImageSpaceModifierInstanceForm::Trigger(imodStageDim, 1.0f, nullptr);
 		}
-		PlayMusic(introHandle, cfg.introSound);
+		PlayMusic(musicHandle, cfg.musicSound);
 		TriggerSegment(0, a_player);
 
-		spdlog::info("[VictoryEncore] SHOWCASE START: kills={} captured={} montage={:.1f}s segments={}",
-			killCount, captured.size(), total, plan.size());
+		spdlog::info("[VictoryEncore] SHOWCASE START: kills={} captured={} intro={:.1f}s "
+		             "montage={:.1f}s segments={} music={}",
+			killCount, captured.size(), cfg.introDuration, total, plan.size(), cfg.musicSound);
 	}
 
 	void Showcase::TriggerSegment(std::size_t a_index, RE::PlayerCharacter* a_player)
@@ -361,7 +366,8 @@ namespace VE
 
 	void Showcase::StartBlackout()
 	{
-		StopMusic(introHandle);
+		// Music is NOT stopped here: the single track flows through the
+		// blackout into the dance section without any cut or restart.
 		if (imodKillCut) {
 			RE::ImageSpaceModifierInstanceForm::Stop(imodKillCut);
 		}
@@ -370,7 +376,7 @@ namespace VE
 		}
 		phase = Phase::kBlackout;
 		phaseTime = 0.0f;
-		spdlog::info("[VictoryEncore] blackout transition");
+		spdlog::info("[VictoryEncore] blackout transition (music continuous, t={:.1f}s)", musicTimer);
 	}
 
 	void Showcase::SpawnStageLights(RE::PlayerCharacter* a_player)
@@ -429,7 +435,6 @@ namespace VE
 
 		phase = Phase::kDance;
 		phaseTime = 0.0f;
-		danceMusicTimer = 0.0f;
 		encoreRequested = false;
 		lastEncoreKeyTime = -100.0f;
 		hotkeyDownPrev = Platform::IsKeyDown(cfg.encoreKey);
@@ -438,16 +443,15 @@ namespace VE
 		if (!cfg.danceEvent.empty()) {
 			a_player->NotifyAnimationGraph(RE::BSFixedString(cfg.danceEvent.c_str()));
 		}
-		PlayMusic(danceHandle, cfg.danceSound);
-		spdlog::info("[VictoryEncore] STAGE LIGHTS UP -> DANCE (key=0x{:X}, cycle={:.1f}s)",
-			cfg.encoreKey, cfg.danceCycleDuration);
+		spdlog::info("[VictoryEncore] STAGE LIGHTS UP -> DANCE (key=0x{:X}, music t={:.1f}s/{:.1f}s, no cut)",
+			cfg.encoreKey, musicTimer, cfg.musicDuration);
 	}
 
 	void Showcase::StartFadeOut()
 	{
 		phase = Phase::kFadeOut;
 		phaseTime = 0.0f;
-		StopMusic(danceHandle);
+		StopMusic(musicHandle);
 		ClearStageLights();
 		RestoreBones();
 		if (imodStageDim) {
@@ -465,8 +469,7 @@ namespace VE
 
 	void Showcase::Abort()
 	{
-		StopMusic(introHandle);
-		StopMusic(danceHandle);
+		StopMusic(musicHandle);
 		ClearStageLights();
 		RestoreBones();
 		if (imodBlackout) {
@@ -649,19 +652,20 @@ namespace VE
 	{
 		const auto& cfg = Settings::Get();
 		phaseTime += a_delta;
+		montageTime += a_delta;
+		musicTimer += a_delta;
 		segmentTimer += a_delta;
-		introMusicTimer += a_delta;
 
-		if (introMusicTimer >= cfg.introDuration) {
-			introMusicTimer = 0.0f;
-			PlayMusic(introHandle, cfg.introSound);
+		const float montageTarget = std::max(1.0f, cfg.introDuration - kBlackoutDuration);
+		if (montageTime >= montageTarget) {
+			StartBlackout();
+			return;
 		}
 		if (segmentTimer >= cfg.killSegmentDuration) {
 			segmentTimer -= cfg.killSegmentDuration;
 			++planIndex;
 			if (planIndex >= plan.size()) {
-				StartBlackout();
-				return;
+				planIndex = 0; // repeat captured killmoves until the intro ends
 			}
 			TriggerSegment(planIndex, a_player);
 		}
@@ -671,7 +675,7 @@ namespace VE
 	{
 		const auto& cfg = Settings::Get();
 		phaseTime += a_delta;
-		danceMusicTimer += a_delta;
+		musicTimer += a_delta;
 		ApplyProceduralDance(a_player);
 
 		const bool keyDown = Platform::IsKeyDown(cfg.encoreKey);
@@ -684,11 +688,12 @@ namespace VE
 
 		const bool keepGoing = keyDown || encoreRequested ||
 			(clock - lastEncoreKeyTime <= cfg.encoreWindow);
-		if (danceMusicTimer >= cfg.danceCycleDuration) {
-			danceMusicTimer = 0.0f;
+		if (musicTimer >= cfg.musicDuration) {
 			if (keepGoing) {
-				// Encore: keep music and dance running without ending the show.
-				PlayMusic(danceHandle, cfg.danceSound);
+				// Encore: loop the SAME single track from the top and keep
+				// dancing, without ending the show or slicing the audio.
+				musicTimer = 0.0f;
+				PlayMusic(musicHandle, cfg.musicSound);
 				encoreRequested = false;
 				++encoreCount;
 				spdlog::info("[VictoryEncore] ENCORE #{}: continuing dance + music", encoreCount);
@@ -810,7 +815,8 @@ namespace VE
 			break;
 		case Phase::kBlackout:
 			phaseTime += a_delta;
-			if (phaseTime >= 0.55f) {
+			musicTimer += a_delta;
+			if (phaseTime >= kBlackoutDuration) {
 				StartDance(player);
 			}
 			break;

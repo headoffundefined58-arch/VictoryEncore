@@ -127,7 +127,7 @@ namespace VE
 		s.victoryDelay = GetFloat(map, "victorydelay", 1.2f);
 		s.enemySearchRadius = GetFloat(map, "enemysearchradius", 12000.0f);
 		s.minKills = GetInt(map, "minkills", 1);
-		s.montageMinDuration = GetFloat(map, "montageminduration", 20.0f);
+		s.introDuration = GetFloat(map, "introduration", 20.0f);
 		s.killSegmentDuration = GetFloat(map, "killsegmentduration", 2.2f);
 		s.segmentTransitions = GetBool(map, "bsegmenttransitions", true);
 		s.bpm = GetFloat(map, "bpm", 120.0f);
@@ -139,29 +139,24 @@ namespace VE
 		s.stageLightB = GetFloat(map, "stagelightb", 0.95f);
 		s.stageLightIntensity = GetFloat(map, "stagelightintensity", 2.5f);
 		s.useCorpseTarget = GetBool(map, "busecorpsetarget", false);
-		s.introSound = GetStr(map, "introsound", "VE_IntroMusic");
-		s.danceSound = GetStr(map, "dancesound", "VE_DanceMusic");
+		s.musicSound = GetStr(map, "musicsound", "VE_ShowcaseMusic");
+		s.musicDuration = GetFloat(map, "musicduration", 32.0f);
 		s.musicVolume = GetFloat(map, "musicvolume", 0.85f);
-		s.introDuration = GetFloat(map, "introduration", 20.0f);
-		s.danceDuration = GetFloat(map, "danceduration", 12.0f);
-		s.danceCycleDuration = GetFloat(map, "dancecycleduration", 12.0f);
 		s.danceEvent = GetStr(map, "danceevent", "");
 
-		s.montageMinDuration = std::max(1.0f, s.montageMinDuration);
 		s.killSegmentDuration = std::max(0.4f, s.killSegmentDuration);
 		s.bpm = std::max(30.0f, s.bpm);
 		s.musicVolume = std::clamp(s.musicVolume, 0.0f, 1.0f);
 		s.introDuration = std::max(1.0f, s.introDuration);
-		s.danceDuration = std::max(1.0f, s.danceDuration);
-		s.danceCycleDuration = std::max(1.0f, s.danceCycleDuration);
+		s.musicDuration = std::max(s.introDuration + 1.0f, s.musicDuration);
 		s.enemySearchRadius = std::max(500.0f, s.enemySearchRadius);
 		s.victoryDelay = std::max(0.1f, s.victoryDelay);
 
 		g_settings = s;
-		spdlog::info("[VictoryEncore] settings loaded: encoreKey=0x{:X} montageMin={:.1f}s bpm={:.0f} "
-		             "shake={:.2f} dolly={:.2f} intro={} dance={}",
-			s.encoreKey, s.montageMinDuration, s.bpm, s.beatShakeStrength,
-			s.dollyZoomStrength, s.introSound, s.danceSound);
+		spdlog::info("[VictoryEncore] settings loaded: encoreKey=0x{:X} intro={:.1f}s "
+		             "music={} ({:.1f}s) bpm={:.0f} shake={:.2f} dolly={:.2f}",
+			s.encoreKey, s.introDuration, s.musicSound, s.musicDuration,
+			s.bpm, s.beatShakeStrength, s.dollyZoomStrength);
 	}
 
 	const Settings& Settings::Get()

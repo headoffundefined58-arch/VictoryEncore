@@ -92,10 +92,10 @@ jobs:
           if ($pdb) { Copy-Item $pdb.FullName "dist/SKSE/Plugins/" }
           Copy-Item "config/VictoryEncore.ini" "dist/SKSE/Plugins/"
           Copy-Item "data/VictoryEncore.esl" "dist/"
-          New-Item -ItemType Directory -Force -Path "dist/Data/Sound/SFX/VictoryEncore" | Out-Null
-          New-Item -ItemType Directory -Force -Path "dist/Data/SKSE/Plugins/VictoryEncore" | Out-Null
-          Copy-Item "data/Sound/SFX/VictoryEncore/*.wav" "dist/Data/Sound/SFX/VictoryEncore/"
-          Copy-Item "data/SKSE/Plugins/VictoryEncore/killmoves.txt" "dist/Data/SKSE/Plugins/VictoryEncore/"
+          New-Item -ItemType Directory -Force -Path "dist/Sound/SFX/VictoryEncore" | Out-Null
+          New-Item -ItemType Directory -Force -Path "dist/SKSE/Plugins/VictoryEncore" | Out-Null
+          Copy-Item "data/Sound/SFX/VictoryEncore/*.wav" "dist/Sound/SFX/VictoryEncore/"
+          Copy-Item "data/SKSE/Plugins/VictoryEncore/killmoves.txt" "dist/SKSE/Plugins/VictoryEncore/"
 
       - name: Verify DLL exports and imports
         shell: bash

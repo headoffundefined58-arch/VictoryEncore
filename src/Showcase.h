@@ -42,8 +42,8 @@ namespace VE
 		Phase                              phase{ Phase::kIdle };
 		float                              clock{ 0.0f };
 		float                              phaseTime{ 0.0f };
-		float                              introMusicTimer{ 0.0f };
-		float                              danceMusicTimer{ 0.0f };
+		float                              montageTime{ 0.0f };
+		float                              musicTimer{ 0.0f };
 
 		bool                               wasInCombat{ false };
 		bool                               victoryArmed{ false };
@@ -63,8 +63,7 @@ namespace VE
 		bool                               hotkeyDownPrev{ false };
 		int                                encoreCount{ 0 };
 
-		RE::BSSoundHandle                  introHandle{};
-		RE::BSSoundHandle                  danceHandle{};
+		RE::BSSoundHandle                  musicHandle{};
 
 		RE::TESImageSpaceModifier*         imodBlackout{ nullptr };
 		RE::TESImageSpaceModifier*         imodFadeUp{ nullptr };

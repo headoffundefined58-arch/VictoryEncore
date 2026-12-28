@@ -12,7 +12,7 @@ namespace VE
 		float    victoryDelay{ 1.2f };
 		float    enemySearchRadius{ 12000.0f };
 		int      minKills{ 1 };
-		float    montageMinDuration{ 20.0f };
+		float    introDuration{ 20.0f };          // intro end / dance start (s)
 		float    killSegmentDuration{ 2.2f };
 		bool     segmentTransitions{ true };
 		float    bpm{ 120.0f };
@@ -24,12 +24,9 @@ namespace VE
 		float    stageLightB{ 0.95f };
 		float    stageLightIntensity{ 2.5f };
 		bool     useCorpseTarget{ false };
-		std::string introSound{ "VE_IntroMusic" };
-		std::string danceSound{ "VE_DanceMusic" };
+		std::string musicSound{ "VE_ShowcaseMusic" };
+		float    musicDuration{ 32.0f };          // full single track length (s)
 		float    musicVolume{ 0.85f };
-		float    introDuration{ 20.0f };
-		float    danceDuration{ 12.0f };
-		float    danceCycleDuration{ 12.0f };
 		std::string danceEvent{};
 
 		static void Load();
