@@ -63,6 +63,30 @@ namespace
 		return a_base * delta;
 	}
 
+	RE::NiQuaternion RotateQuatZ(const RE::NiQuaternion& a_q, float a_angle)
+	{
+		const float half = a_angle * 0.5f;
+		const RE::NiQuaternion r{ std::cos(half), 0.0f, 0.0f, std::sin(half) };
+		return RE::NiQuaternion{
+			r.w * a_q.w - r.x * a_q.x - r.y * a_q.y - r.z * a_q.z,
+			r.w * a_q.x + r.x * a_q.w + r.y * a_q.z - r.z * a_q.y,
+			r.w * a_q.y - r.x * a_q.z + r.y * a_q.w + r.z * a_q.x,
+			r.w * a_q.z + r.x * a_q.y - r.y * a_q.x + r.z * a_q.w
+		};
+	}
+
+	RE::NiQuaternion RotateQuatX(const RE::NiQuaternion& a_q, float a_angle)
+	{
+		const float half = a_angle * 0.5f;
+		const RE::NiQuaternion r{ std::cos(half), std::sin(half), 0.0f, 0.0f };
+		return RE::NiQuaternion{
+			r.w * a_q.w - r.x * a_q.x - r.y * a_q.y - r.z * a_q.z,
+			r.w * a_q.x + r.x * a_q.w + r.y * a_q.z - r.z * a_q.y,
+			r.w * a_q.y - r.x * a_q.z + r.y * a_q.w + r.z * a_q.x,
+			r.w * a_q.z + r.x * a_q.y - r.y * a_q.x + r.z * a_q.w
+		};
+	}
+
 	template <class T>
 	T* LookupLocal(RE::FormID a_local)
 	{
@@ -702,7 +726,7 @@ namespace VE
 				std::cos(clock * 7.3f) * amp * 7.0f,
 				std::sin(clock * 12.1f) * amp * 3.5f
 			};
-			tps->rotation = RotateX(RotateZ(tps->rotation, std::sin(clock * 8.3f) * amp * 0.016f),
+			tps->rotation = RotateQuatX(RotateQuatZ(tps->rotation, std::sin(clock * 8.3f) * amp * 0.016f),
 				std::cos(clock * 10.1f) * amp * 0.012f);
 		}
 
@@ -728,7 +752,7 @@ namespace VE
 			}
 			const float angle = DegToRad(speed * a_delta);
 			tps->translation = RotateZVec(tps->translation, angle);
-			tps->rotation = RotateZ(tps->rotation, angle);
+			tps->rotation = RotateQuatZ(tps->rotation, angle);
 		}
 	}
 
