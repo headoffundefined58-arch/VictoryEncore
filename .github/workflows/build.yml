@@ -1,0 +1,131 @@
+# VictoryEncore SKSE plugin - cloud build.
+# Local toolchain probe: no cmake / MSVC / SDK on this machine, so the
+# authoritative build runs on windows-latest. CommonLibSSE-NG is PINNED at
+# v3.6.0 - changing it changes REL::ID and can break older Address Libraries.
+
+name: build VictoryEncore
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PROJECT_TARGET: VictoryEncore
+  CLIB_REF: v3.6.0
+  VCPKG_TRIPLET: x64-windows-static-md
+  VCPKG_ROOT: C:/vcpkg
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  build_ae:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+
+      - name: Checkout pinned CommonLibSSE-NG
+        uses: actions/checkout@v4
+        with:
+          repository: CharmedBaryon/CommonLibSSE-NG
+          ref: ${{ env.CLIB_REF }}
+          path: external/CommonLibSSE-NG
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Verify CommonLibSSE-NG pin
+        shell: bash
+        run: |
+          CLIB_DIR=external/CommonLibSSE-NG
+          cm=$(cat "$CLIB_DIR/CMakeLists.txt")
+          body=$(printf '%s' "$cm" | tr '\n' ' ' | sed -n 's/.*project[[:space:]]*(\([^)]*\)).*/\1/p')
+          ver=$(printf '%s' "$body" | sed -n 's/.*VERSION[[:space:]]*\([0-9][0-9.]*\).*/\1/p')
+          if [ -z "$ver" ]; then
+            echo "::error::Cannot read VERSION from $CLIB_DIR project() block"
+            exit 1
+          fi
+          sha=$(git -C "$CLIB_DIR" rev-parse HEAD)
+          expected="${CLIB_REF#v}"
+          if [ "$ver" != "$expected" ]; then
+            echo "::error::CLib VERSION '$ver' != pinned '$expected' ($CLIB_REF)"
+            exit 1
+          fi
+          echo "### VictoryEncore build inputs" >> $GITHUB_STEP_SUMMARY
+          echo "- CommonLibSSE-NG $ver ($sha), pin $CLIB_REF" >> $GITHUB_STEP_SUMMARY
+
+      - name: Remove conflicting proxy env vars
+        shell: pwsh
+        run: |
+          foreach ($n in 'HTTP_PROXY','http_proxy','HTTPS_PROXY','https_proxy','ALL_PROXY','all_proxy') {
+            if (Test-Path "env:$n") { Remove-Item "env:$n" }
+          }
+
+      - name: Install static dependencies
+        shell: bash
+        run: |
+          "${{ env.VCPKG_ROOT }}/vcpkg.exe" install \
+            spdlog:${{ env.VCPKG_TRIPLET }} \
+            --triplet ${{ env.VCPKG_TRIPLET }}
+
+      - name: Configure AE
+        run: >
+          cmake -B build_ae -S . -A x64
+          -DCMAKE_TOOLCHAIN_FILE="${{ env.VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=${{ env.VCPKG_TRIPLET }}
+          -DENABLE_SKYRIM_SE=OFF -DENABLE_SKYRIM_AE=ON -DENABLE_SKYRIM_VR=OFF
+          -DBUILD_TESTS=OFF -DSKSE_SUPPORT_XBYAK=OFF
+
+      - name: Build AE
+        run: cmake --build build_ae --config Release --parallel
+
+      - name: Collect AE artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist/SKSE/Plugins" | Out-Null
+          $dll = Get-ChildItem -Recurse -Filter "VictoryEncore.dll" -Path "build_ae" | Select-Object -First 1
+          if (-not $dll) { Write-Error "missing VictoryEncore.dll"; exit 1 }
+          Copy-Item $dll.FullName "dist/SKSE/Plugins/"
+          $pdb = Get-ChildItem -Recurse -Filter "VictoryEncore.pdb" -Path "build_ae" | Select-Object -First 1
+          if ($pdb) { Copy-Item $pdb.FullName "dist/SKSE/Plugins/" }
+          Copy-Item "config/VictoryEncore.ini" "dist/SKSE/Plugins/"
+          Copy-Item "data/VictoryEncore.esl" "dist/"
+          New-Item -ItemType Directory -Force -Path "dist/Data/Sound/SFX/VictoryEncore" | Out-Null
+          New-Item -ItemType Directory -Force -Path "dist/Data/SKSE/Plugins/VictoryEncore" | Out-Null
+          Copy-Item "data/Sound/SFX/VictoryEncore/*.wav" "dist/Data/Sound/SFX/VictoryEncore/"
+          Copy-Item "data/SKSE/Plugins/VictoryEncore/killmoves.txt" "dist/Data/SKSE/Plugins/VictoryEncore/"
+
+      - name: Verify DLL exports and imports
+        shell: bash
+        run: |
+          python -c "
+          import struct
+          d=open('dist/SKSE/Plugins/VictoryEncore.dll','rb').read()
+          assert d[:2]==b'MZ'
+          for sym in (b'SKSEPlugin_Load', b'SKSEPlugin_Query', b'SKSEPlugin_Version'):
+              assert sym in d, sym
+          print('VictoryEncore.dll OK', len(d), 'bytes')
+          "
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VictoryEncore-AE
+          path: dist
+          if-no-files-found: error
+
+      - name: Zip artifact
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/*" -DestinationPath "VictoryEncore-AE.zip" -Force
+
+      - name: Publish to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: victoryencore-latest
+          name: VictoryEncore SKSE plugin (latest)
+          files: VictoryEncore-AE.zip
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

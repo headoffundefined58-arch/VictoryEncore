@@ -1,0 +1,5 @@
+build_ae/
+build/
+external/CommonLibSSE-NG/
+dist/
+*.zip

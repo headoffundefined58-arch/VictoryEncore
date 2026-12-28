@@ -1,0 +1,114 @@
+#pragma once
+
+#include "Settings.h"
+
+#include <array>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace VE
+{
+	class AnimEventSink;
+
+	class Showcase
+	{
+	public:
+		static Showcase& Get();
+
+		void Initialize();
+		void Reset();
+		void OnFrame(float a_delta);
+		void OnCameraUpdate(float a_delta);
+
+	private:
+		enum class Phase
+		{
+			kIdle,
+			kMontage,
+			kBlackout,
+			kDance,
+			kFadeOut,
+		};
+
+		struct SavedBone
+		{
+			RE::NiPoint3     translation;
+			RE::NiQuaternion rotation;
+		};
+
+		Phase                              phase{ Phase::kIdle };
+		float                              clock{ 0.0f };
+		float                              phaseTime{ 0.0f };
+		float                              introMusicTimer{ 0.0f };
+		float                              danceMusicTimer{ 0.0f };
+
+		bool                               wasInCombat{ false };
+		bool                               victoryArmed{ false };
+		float                              combatEndTimer{ 0.0f };
+		int                                killCount{ 0 };
+		std::vector<RE::ActorHandle>       roster{};
+		std::vector<std::string>           captured{};
+		RE::ActorHandle                    lastVictim{};
+
+		std::unordered_set<std::string>    knownKillmoves{};
+		std::vector<std::string>           plan{};
+		std::size_t                        planIndex{ 0 };
+		float                              segmentTimer{ 0.0f };
+
+		bool                               encoreRequested{ false };
+		float                              lastEncoreKeyTime{ -100.0f };
+		bool                               hotkeyDownPrev{ false };
+		int                                encoreCount{ 0 };
+
+		RE::BSSoundHandle                  introHandle{};
+		RE::BSSoundHandle                  danceHandle{};
+
+		RE::TESImageSpaceModifier*         imodBlackout{ nullptr };
+		RE::TESImageSpaceModifier*         imodFadeUp{ nullptr };
+		RE::TESImageSpaceModifier*         imodStageDim{ nullptr };
+		RE::TESImageSpaceModifier*         imodKillCut{ nullptr };
+		std::array<RE::TESObjectLIGH*, 3>  stageLightBases{ nullptr, nullptr, nullptr };
+		std::vector<RE::ObjectRefHandle>   stageLights{};
+
+		bool                               cameraSaved{ false };
+		bool                               savedFirstPerson{ false };
+		float                              savedWorldFOV{ 80.0f };
+		bool                               bonesSaved{ false };
+		std::unordered_map<RE::NiAVObject*, SavedBone> savedBones{};
+
+		AnimEventSink*                     sink{ nullptr };
+
+		Showcase() = default;
+		Showcase(const Showcase&) = delete;
+		Showcase& operator=(const Showcase&) = delete;
+
+		void LoadKillmoveTable();
+		void ResolveForms();
+		void BeginEncounter(RE::PlayerCharacter* a_player);
+		void TrackDeaths(RE::PlayerCharacter* a_player);
+		void StartShowcase(RE::PlayerCharacter* a_player);
+		void StartBlackout();
+		void StartDance(RE::PlayerCharacter* a_player);
+		void StartFadeOut();
+		void Abort();
+
+		void TriggerSegment(std::size_t a_index, RE::PlayerCharacter* a_player);
+		void UpdateMontage(float a_delta, RE::PlayerCharacter* a_player);
+		void UpdateDance(float a_delta, RE::PlayerCharacter* a_player);
+		void ApplyProceduralDance(RE::PlayerCharacter* a_player);
+		void RestoreBones();
+		void SpawnStageLights(RE::PlayerCharacter* a_player);
+		void ClearStageLights();
+
+		bool PlayMusic(RE::BSSoundHandle& a_handle, const std::string& a_edid);
+		void StopMusic(RE::BSSoundHandle& a_handle);
+		void SaveCamera();
+		void RestoreCamera();
+		void ApplyCamera(float a_delta);
+
+		[[nodiscard]] bool IsKillmoveEvent(const char* a_event) const;
+		void RecordKillmove(const char* a_event);
+	};
+}
