@@ -32,7 +32,7 @@ namespace VE
 		float    danceCycleDuration{ 12.0f };
 		std::string danceEvent{};
 
-		void Load();
+		static void Load();
 		static const Settings& Get();
 	};
 }

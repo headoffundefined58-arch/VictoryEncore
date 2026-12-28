@@ -17,6 +17,7 @@ namespace VE
 	public:
 		static Showcase& Get();
 
+		void RecordKillmove(const char* a_event);
 		void Initialize();
 		void Reset();
 		void OnFrame(float a_delta);
@@ -34,8 +35,8 @@ namespace VE
 
 		struct SavedBone
 		{
-			RE::NiPoint3     translation;
-			RE::NiQuaternion rotation;
+			RE::NiPoint3  translate;
+			RE::NiMatrix3 rotate;
 		};
 
 		Phase                              phase{ Phase::kIdle };
@@ -109,6 +110,5 @@ namespace VE
 		void ApplyCamera(float a_delta);
 
 		[[nodiscard]] bool IsKillmoveEvent(const char* a_event) const;
-		void RecordKillmove(const char* a_event);
 	};
 }

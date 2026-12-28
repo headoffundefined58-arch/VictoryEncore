@@ -49,31 +49,6 @@ namespace
 		return a_rad * (180.0f / 3.14159265358979323846f);
 	}
 
-	// Left-multiply a rotation about world Z onto an existing quaternion.
-	RE::NiQuaternion RotateZ(const RE::NiQuaternion& a_q, float a_angle)
-	{
-		const float half = a_angle * 0.5f;
-		const RE::NiQuaternion r{ std::cos(half), 0.0f, 0.0f, std::sin(half) };
-		return RE::NiQuaternion{
-			r.w * a_q.w - r.x * a_q.x - r.y * a_q.y - r.z * a_q.z,
-			r.w * a_q.x + r.x * a_q.w + r.y * a_q.z - r.z * a_q.y,
-			r.w * a_q.y - r.x * a_q.z + r.y * a_q.w + r.z * a_q.x,
-			r.w * a_q.z + r.x * a_q.y - r.y * a_q.x + r.z * a_q.w
-		};
-	}
-
-	RE::NiQuaternion RotateX(const RE::NiQuaternion& a_q, float a_angle)
-	{
-		const float half = a_angle * 0.5f;
-		const RE::NiQuaternion r{ std::cos(half), std::sin(half), 0.0f, 0.0f };
-		return RE::NiQuaternion{
-			r.w * a_q.w - r.x * a_q.x - r.y * a_q.y - r.z * a_q.z,
-			r.w * a_q.x + r.x * a_q.w + r.y * a_q.z - r.z * a_q.y,
-			r.w * a_q.y - r.x * a_q.z + r.y * a_q.w + r.z * a_q.x,
-			r.w * a_q.z + r.x * a_q.y - r.y * a_q.x + r.z * a_q.w
-		};
-	}
-
 	RE::NiPoint3 RotateZVec(const RE::NiPoint3& a_v, float a_angle)
 	{
 		const float c = std::cos(a_angle);
@@ -81,6 +56,23 @@ namespace
 		return RE::NiPoint3{ a_v.x * c - a_v.y * s, a_v.x * s + a_v.y * c, a_v.z };
 	}
 
+	RE::NiMatrix3 RotateEuler(const RE::NiMatrix3& a_base, float a_x, float a_y, float a_z)
+	{
+		RE::NiMatrix3 delta;
+		delta.SetEulerAnglesXYZ(a_x, a_y, a_z);
+		return a_base * delta;
+	}
+
+	template <class T>
+	T* LookupLocal(RE::FormID a_local)
+	{
+		auto* dh = RE::TESDataHandler::GetSingleton();
+		return dh ? dh->LookupForm<T>(a_local, kPluginName) : nullptr;
+	}
+}
+
+namespace VE
+{
 	class AnimEventSink final : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
 	{
 	public:
@@ -95,16 +87,6 @@ namespace
 		}
 	};
 
-	template <class T>
-	T* LookupLocal(RE::FormID a_local)
-	{
-		auto* dh = RE::TESDataHandler::GetSingleton();
-		return dh ? dh->LookupForm<T>(a_local, kPluginName) : nullptr;
-	}
-}
-
-namespace VE
-{
 	Showcase& Showcase::Get()
 	{
 		static Showcase instance;
@@ -568,7 +550,7 @@ namespace VE
 			for (const char* name : kBoneNames) {
 				auto* bone = node3d->GetObjectByName(RE::BSFixedString(name));
 				if (bone) {
-					savedBones.emplace(bone, SavedBone{ bone->local.translation, bone->local.rotation });
+					savedBones.emplace(bone, SavedBone{ bone->local.translate, bone->local.rotate });
 				}
 			}
 			spdlog::debug("[VictoryEncore] procedural dance bones: {}", savedBones.size());
@@ -596,33 +578,32 @@ namespace VE
 				++idx;
 				continue;
 			}
-			auto tr = it->second.translation;
-			auto rot = it->second.rotation;
+			auto tr = it->second.translate;
+			auto rot = it->second.rotate;
 			switch (idx) {
 			case 0: // COM: vertical bounce + lateral sway + hip twist
 				tr.z += bounce * intensity;
 				tr.x += sway * intensity;
-				rot = RotateZ(rot, twist);
+				rot = RotateEuler(rot, 0.0f, 0.0f, twist);
 				break;
 			case 1: // lower spine: counter twist
-				rot = RotateZ(rot, -twist * 0.6f);
-				rot = RotateX(rot, nod * 0.25f);
+				rot = RotateEuler(rot, nod * 0.25f, 0.0f, -twist * 0.6f);
 				break;
 			case 2: // upper spine: open to the beat
-				rot = RotateZ(rot, twist * 0.8f);
+				rot = RotateEuler(rot, 0.0f, 0.0f, twist * 0.8f);
 				break;
 			case 3: // head: nod
-				rot = RotateX(rot, nod);
+				rot = RotateEuler(rot, nod, 0.0f, 0.0f);
 				break;
 			case 4: // left arm swing
 			case 5: // right arm swing
-				rot = RotateX(rot, (idx == 4 ? arm : -arm));
+				rot = RotateEuler(rot, (idx == 4 ? arm : -arm), 0.0f, 0.0f);
 				break;
 			default:
 				break;
 			}
-			bone->local.translation = tr;
-			bone->local.rotation = rot;
+			bone->local.translate = tr;
+			bone->local.rotate = rot;
 			++idx;
 		}
 	}
@@ -633,8 +614,8 @@ namespace VE
 			return;
 		}
 		for (const auto& [bone, saved] : savedBones) {
-			bone->local.translation = saved.translation;
-			bone->local.rotation = saved.rotation;
+			bone->local.translate = saved.translate;
+			bone->local.rotate = saved.rotate;
 		}
 		savedBones.clear();
 		bonesSaved = false;
