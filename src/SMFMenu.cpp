@@ -194,7 +194,7 @@ namespace VE
 					const std::string preview = cfg.menuLanguage.empty()
 						? skyrimLabel : cfg.menuLanguage;
 					if (g_api.beginCombo("##ve_language", preview.c_str(), 0)) {
-						if (g_api.selectable(skyrimLabel.c_str(), cfg.menuLanguage.empty())) {
+						if (g_api.selectable(skyrimLabel.c_str(), cfg.menuLanguage.empty(), 0, Vec2{ 0.0f, 0.0f })) {
 							cfg.menuLanguage.clear();
 							LoadTranslations();
 							MarkDirty();
@@ -203,7 +203,7 @@ namespace VE
 						for (std::size_t i = 0; i < langs.size(); ++i) {
 							const bool sel = cfg.menuLanguage == langs[i];
 							const std::string id = langs[i] + "##ve_lang_" + std::to_string(i);
-							if (g_api.selectable(id.c_str(), sel)) {
+							if (g_api.selectable(id.c_str(), sel, 0, Vec2{ 0.0f, 0.0f })) {
 								cfg.menuLanguage = langs[i];
 								LoadTranslations();
 								MarkDirty();
@@ -244,7 +244,7 @@ namespace VE
 						const std::string label = stem + "##ve_track_" + std::to_string(i);
 						bool sel = cfg.musicTrack == tracks[i].name ||
 						           (cfg.musicTrack.empty() && tracks[i].name == "showcase.wav");
-						if (g_api.selectable(label.c_str(), sel)) {
+						if (g_api.selectable(label.c_str(), sel, 0, Vec2{ 0.0f, 0.0f })) {
 							SelectTrack(i);
 						}
 					}
@@ -269,7 +269,8 @@ namespace VE
 								const std::string label = dances[i].title +
 									"##ve_dance_" + std::to_string(i);
 								if (g_api.selectable(label.c_str(),
-										static_cast<int>(i) == g_previewDanceIndex)) {
+										static_cast<int>(i) == g_previewDanceIndex,
+										0, Vec2{ 0.0f, 0.0f })) {
 									g_previewDanceIndex = static_cast<int>(i);
 								}
 							}
