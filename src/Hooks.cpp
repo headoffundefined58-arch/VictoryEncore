@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "Hooks.h"
+#include "Platform.h"
 #include "SMFMenu.h"
 #include "Showcase.h"
 
