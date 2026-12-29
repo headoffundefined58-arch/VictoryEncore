@@ -6,6 +6,7 @@
 #include "I18n.h"
 #include "MusicAnalyzer.h"
 #include "MusicCatalog.h"
+#include "Platform.h"
 #include "Settings.h"
 #include "Showcase.h"
 
