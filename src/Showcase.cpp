@@ -665,7 +665,7 @@ namespace VE
 		stagePerformers.clear();
 	}
 
-	void Showcase::StartDance(RE::PlayerCharacter* a_player)
+	void Showcase::StartDance(RE::Actor* a_centerActor)
 	{
 		const auto& cfg = Settings::Get();
 		if (imodBlackout) {
@@ -679,7 +679,7 @@ namespace VE
 			RE::ImageSpaceModifierInstanceForm::Trigger(imodStageDim, 1.0f, nullptr);
 		}
 
-		auto* center = static_cast<RE::Actor*>(a_player);
+		auto* center = a_centerActor;
 		std::vector<RE::NiPointer<RE::Actor>> performers;
 		if (killerMode) {
 			auto* killer = killerActor.get();
@@ -688,10 +688,14 @@ namespace VE
 				center = killer;
 			}
 		} else {
-			if (a_player) {
-				performers.push_back(RE::NiPointer<RE::Actor>{ a_player });
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			if (player) {
+				performers.push_back(RE::NiPointer<RE::Actor>{ player });
+				if (!center) {
+					center = player;
+				}
 			}
-			for (const auto& f : CollectFollowers(a_player)) {
+			for (const auto& f : CollectFollowers(player)) {
 				performers.push_back(f);
 			}
 		}
@@ -883,13 +887,13 @@ namespace VE
 		cameraSaved = false;
 	}
 
-	void Showcase::ApplyProceduralDance(RE::PlayerCharacter* a_player)
+	void Showcase::ApplyProceduralDance(RE::Actor* a_centerActor)
 	{
 		const auto& cfg = Settings::Get();
 		if (killerMode || activeDanceToken != 0 || !cfg.danceEvent.empty()) {
 			return;  // ported OAR dance or external behavior event drives the dance
 		}
-		auto* node3d = a_player ? a_player->Get3D(false) : nullptr;
+		auto* node3d = a_centerActor ? a_centerActor->Get3D(false) : nullptr;
 		if (!node3d) {
 			return;
 		}
@@ -1000,12 +1004,12 @@ namespace VE
 		}
 	}
 
-	void Showcase::UpdateDance(float a_delta, RE::PlayerCharacter* a_player)
+	void Showcase::UpdateDance(float a_delta, RE::Actor* a_centerActor)
 	{
 		const auto& cfg = Settings::Get();
 		phaseTime += a_delta;
 		musicTimer += a_delta;
-		ApplyProceduralDance(a_player);
+		ApplyProceduralDance(a_centerActor);
 
 		const bool keyDown = Platform::IsKeyDown(cfg.encoreKey);
 		if (keyDown && !hotkeyDownPrev) {
@@ -1083,6 +1087,34 @@ namespace VE
 		}
 	}
 
+	void Showcase::TickPhase(float a_delta, RE::Actor* a_centerActor)
+	{
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		switch (phase) {
+		case Phase::kMontage:
+			UpdateMontage(a_delta, player);
+			break;
+		case Phase::kBlackout:
+			phaseTime += a_delta;
+			musicTimer += a_delta;
+			if (phaseTime >= kBlackoutDuration) {
+				StartDance(a_centerActor);
+			}
+			break;
+		case Phase::kDance:
+			UpdateDance(a_delta, a_centerActor);
+			break;
+		case Phase::kFadeOut:
+			phaseTime += a_delta;
+			if (phaseTime >= 0.65f) {
+				phase = Phase::kIdle;
+			}
+			break;
+		case Phase::kIdle:
+			break;
+		}
+	}
+
 	void Showcase::OnFrame(float a_delta)
 	{
 		const auto& cfg = Settings::Get();
@@ -1093,7 +1125,11 @@ namespace VE
 			return;
 		}
 		if (player->IsDead()) {
-			if (phase != Phase::kIdle && !killerMode) {
+			// Player-death killer showcase must still advance through montage,
+			// blackout and dance while the player is dead.
+			if (killerMode && phase != Phase::kIdle) {
+				TickPhase(a_delta, killerActor.get());
+			} else if (phase != Phase::kIdle) {
 				Abort();
 			}
 			return;
@@ -1129,30 +1165,7 @@ namespace VE
 			}
 		}
 		wasInCombat = inCombat;
-
-		switch (phase) {
-		case Phase::kMontage:
-			UpdateMontage(a_delta, player);
-			break;
-		case Phase::kBlackout:
-			phaseTime += a_delta;
-			musicTimer += a_delta;
-			if (phaseTime >= kBlackoutDuration) {
-				StartDance(player);
-			}
-			break;
-		case Phase::kDance:
-			UpdateDance(a_delta, player);
-			break;
-		case Phase::kFadeOut:
-			phaseTime += a_delta;
-			if (phaseTime >= 0.65f) {
-				phase = Phase::kIdle;
-			}
-			break;
-		case Phase::kIdle:
-			break;
-		}
+		TickPhase(a_delta, player);
 	}
 
 	void Showcase::OnCameraUpdate(float a_delta)

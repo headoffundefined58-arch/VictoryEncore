@@ -28,6 +28,7 @@ namespace VE
 		void OnCameraUpdate(float a_delta);
 
 	private:
+		void TickPhase(float a_delta, RE::Actor* a_centerActor);
 		enum class Phase
 		{
 			kIdle,
@@ -116,7 +117,7 @@ namespace VE
 		void BuildMontagePlan(float a_introEnd);
 		void StartShowcase(RE::PlayerCharacter* a_player);
 		void StartBlackout();
-		void StartDance(RE::PlayerCharacter* a_player);
+		void StartDance(RE::Actor* a_centerActor);
 		void TriggerCatalogDance(RE::Actor* a_actor, int a_token);
 		void ClearCatalogDance(RE::Actor* a_actor);
 		void AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors);
@@ -126,8 +127,8 @@ namespace VE
 
 		void TriggerSegment(std::size_t a_index, RE::PlayerCharacter* a_player);
 		void UpdateMontage(float a_delta, RE::PlayerCharacter* a_player);
-		void UpdateDance(float a_delta, RE::PlayerCharacter* a_player);
-		void ApplyProceduralDance(RE::PlayerCharacter* a_player);
+		void UpdateDance(float a_delta, RE::Actor* a_centerActor);
+		void ApplyProceduralDance(RE::Actor* a_centerActor);
 		void RestoreBones();
 		void SpawnStageLights(RE::Actor* a_center);
 		void ClearStageLights();
