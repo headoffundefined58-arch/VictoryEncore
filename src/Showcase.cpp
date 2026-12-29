@@ -19,16 +19,18 @@ namespace
 	constexpr const char* kKillmoveTable = "Data\\SKSE\\Plugins\\VictoryEncore\\killmoves.txt";
 	constexpr const char* kKillmoveTableAlt = "..\\Data\\SKSE\\Plugins\\VictoryEncore\\killmoves.txt";
 	constexpr const char* kPluginName = "VictoryEncore.esl";
+	constexpr const char* kDanceStudioPlugin = "DanceStudioData.esl";
 
 	constexpr RE::FormID kLocalStageKey = 0x006;
 	constexpr RE::FormID kLocalStageRim = 0x007;
 	constexpr RE::FormID kLocalStageFill = 0x008;
-	constexpr RE::FormID kLocalDanceToken = 0x809;
-	constexpr RE::FormID kLocalStagePerformer = 0x80A;
+	// LDA / Let's Dance Again playback selector (DanceStudioData.esl).
+	constexpr RE::FormID kLdaSelectedSong = 0x800;
+	constexpr RE::FormID kLdaParticipants = 0x802;
 
 	constexpr std::size_t kMaxCaptured = 64;
-	constexpr const char* kDanceTokenGlobal = "VE_DanceToken";
-	constexpr const char* kStagePerformerFaction = "VE_StagePerformer";
+	constexpr const char* kDanceTokenGlobal = "DanceStudioSelectedSong";
+	constexpr const char* kStagePerformerFaction = "DanceStudioParticipants";
 	constexpr const char* kDanceResetEvent = "IdleForceDefaultState";
 
 	std::string Lower(std::string a_value)
@@ -171,8 +173,11 @@ namespace VE
 		stageLightBases[0] = LookupLocal<RE::TESObjectLIGH>(kLocalStageKey);
 		stageLightBases[1] = LookupLocal<RE::TESObjectLIGH>(kLocalStageRim);
 		stageLightBases[2] = LookupLocal<RE::TESObjectLIGH>(kLocalStageFill);
-		stagePerformerFaction = LookupLocal<RE::TESFaction>(kLocalStagePerformer);
-		danceTokenGlobal = LookupLocal<RE::TESGlobal>(kLocalDanceToken);
+		// Drive LDA's stock OAR conditions (DanceStudioData.esl 0x800 / 0x802)
+		// instead of generating a competing OAR dance pack.
+		auto* dh = RE::TESDataHandler::GetSingleton();
+		danceTokenGlobal = dh ? dh->LookupForm<RE::TESGlobal>(kLdaSelectedSong, kDanceStudioPlugin) : nullptr;
+		stagePerformerFaction = dh ? dh->LookupForm<RE::TESFaction>(kLdaParticipants, kDanceStudioPlugin) : nullptr;
 		if (!danceTokenGlobal) {
 			danceTokenGlobal = RE::TESForm::LookupByEditorID<RE::TESGlobal>(kDanceTokenGlobal);
 		}
@@ -529,7 +534,7 @@ namespace VE
 		// audio transition sets both the montage length and the exact dance cue.
 		const auto* track = MusicCatalog::Get().PickRandomPlayable();
 		if (!track || MusicAnalyzer::Get().Cue().introEnd <= 0.0f) {
-			spdlog::error("[VictoryEncore] no playable music with a detected intro end; skipping showcase");
+			spdlog::error("[VictoryEncore] no playable music with a detected vocal-state intro end; skipping showcase");
 			return;
 		}
 		MusicCatalog::Get().Select(track->name);
@@ -754,9 +759,9 @@ namespace VE
 		if (!a_actor || a_actor->IsDead()) {
 			return;
 		}
-		// LDA-R / Let's Dance Again playback framework: faction + global token
-		// select the single OAR submod; IdleForceDefaultState re-enters mt_idle
-		// so OAR evaluates the new condition set.
+		// LDA / Let's Dance Again stock playback selector: DanceStudioParticipants
+		// faction + DanceStudioSelectedSong global select the single OAR submod;
+		// IdleForceDefaultState re-enters mt_idle so OAR evaluates the conditions.
 		if (stagePerformerFaction && !a_actor->IsInFaction(stagePerformerFaction)) {
 			a_actor->AddToFaction(stagePerformerFaction, 0);
 		}

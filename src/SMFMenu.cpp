@@ -156,8 +156,9 @@ namespace VE
 							? Showcase::Get().PreviewToken() : 0;
 						for (std::size_t i = 0; i < dances.size(); ++i) {
 							char num[16];
-							std::snprintf(num, sizeof(num), "%02zu", i + 1);
-							const std::string label = std::string(num) + "##ve_dance_" + std::to_string(i);
+							std::snprintf(num, sizeof(num), "%02zu ", i + 1);
+							const std::string label = std::string(num) + dances[i].title +
+								"##ve_dance_" + std::to_string(i);
 							if (g_api.selectable(label.c_str(), activeToken == dances[i].token,
 									0, Vec2{ 0.0f, 0.0f })) {
 								Showcase::Get().PreviewDance(dances[i].token);

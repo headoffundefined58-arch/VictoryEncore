@@ -1,59 +1,42 @@
-# token|title|duration_sec|oar_submod
-10836571|Shake More-Girls vocaloid dance|235.777|DS_10836571
-11418276|Shake It - NyanNyan|89.480|DS_11418276
-11661133|Shake More-Paradise vocaloid dance|127.610|DS_11661133
-11985878|Shake It - PandaHero|223.313|DS_11985878
-12400454|Shake More-威風堂堂(Ifuudoudou)|201.016|DS_12400454
-12614095|shake it Affection|210.950|DS_12614095
-13107985|Shake More-少女未遂 Shoujo Misui|203.825|DS_13107985
-13248629|Shake More-℃-ute Kiss me 愛してる|288.914|DS_13248629
+# token|title|duration_sec|oar_submod (LDA catalog, read-only)
+812343|Sparkle Beach|230.992|DS_812343
+813452|CheeseCakeCrisis - TOKOTOKO（西沢さんP） feat.GUMI|205.994|DS_813452
+827935|SAWTOWNE - MAGICAL CURE! LOVE SHOT!|205.936|DS_827935
+915580|Antenna_39|192.573|DS_915580
+992239|weifengtang - 桃源恋歌|238.325|DS_992239
+1107764|lovemeifyoucan - 神的随波逐流|294.859|DS_1107764
+1202882|ヒアソビ|245.868|DS_1202882
+1771717|未来景イノセンス|275.334|DS_1771717
+1994811|Giga - プレイ (PLAY) ft. Miku|163.491|DS_1994811
+2234953|baji - Gokuraku Jodo 极乐净土|220.362|DS_2234953
+2905919|mozaicroll - 曖昧さ回避|236.654|DS_2905919
+2998494|テトリス _ TETORIS（舞蹈动作2）|145.051|DS_2998494
+3190640|yushusmoke - 恋愛デコレート|336.459|DS_3190640
+3837426|金曜日のおはよう|240.813|DS_3837426
+3859282|HMVR Romeo and Cinderella|295.654|DS_3859282
+3968902|DECO27 x PinocchioP - (Not) A Devil feat. Hatsune Miku|165.885|DS_3968902
+4837858|シンデレラ - giga|144.057|DS_4837858
+5551122|poledance - 不知醉|174.871|DS_5551122
+6656362|葉月ゆら - 撥条少女時計|248.279|DS_6656362
+6775220|初音ミク - HORIZON|285.000|DS_6775220
+7094155|Girls|235.471|DS_7094155
+7977986|takinbackmylove 2 - 被害妄想携帯女子（笑）2|250.757|DS_7977986
+8541220|Miku - Suki Yuki Maji Magic好き雪本気マジック|205.868|DS_8541220
+8699348|恋の魔法 モーション|205.215|DS_8699348
+8926075|テトリス _ TETORIS（舞蹈动作1）|145.322|DS_8926075
+8966209|乙女解剖モーション|225.020|DS_8966209
+9778663|妄想感伤代偿联盟|265.796|DS_9778663
+9810677|混沌ブギ|159.655|DS_9810677
+10134021|冬已去，春未来|200.844|DS_10134021
+10630245|maskedbitch - YOASOBI_IDOL|213.380|DS_10630245
+11642559|君色に染まる|195.319|DS_11642559
+11697183|【初音ミク】ザムザ|215.682|DS_11697183
+12569574|YOASOBI - Yoru ni Kakeru（夜奔）|119.281|DS_12569574
+12737257|Giga - CH4NGE|135.834|DS_12737257
+13729211|goodluck - 太阳系Disco|235.091|DS_13729211
 13808660|WorldIsMine-世界第一的公主殿下|174.189|DS_13808660
-13910356|Shake More-Prism Heart vocaloid|294.812|DS_13910356
-13984255|Shake More-ラマーズP feat. 重音テト|93.173|DS_13984255
-1406449|Shake More-てるてる Teru Teru 初音ミク|173.682|DS_1406449
-14478498|Shake More-Schrodinger's Kitten|205.826|DS_14478498
-1451451|Shake More-Freely TomorrowみきとP feat. 初音ミク|242.416|DS_1451451
-14578428|Shake More-Scream vocaloid dance|172.303|DS_14578428
-14730744|Shake It - Elektrika|86.544|DS_14730744
-14760576|Shake It - NumaNuma|213.912|DS_14760576
-15355693|Shake It - EndingPoint|182.313|DS_15355693
-15399050|Shake More-Six Trillion Years六兆年と一夜物語|220.500|DS_15399050
-15569353|Shake It - HoneyHoney|212.547|DS_15569353
-15570324|Shake More-GLIDE vocaloid|170.017|DS_15570324
-15707549|Shake More-Luka Luka Night Fever|241.464|DS_15707549
-16019845|Shake More-Galaxias! 164 vocaloid|90.022|DS_16019845
-16155866|Shake More-WAVE vocaloid dance|197.499|DS_16155866
-16158816|Shake More-PoPiPo|189.339|DS_16158816
-16306699|Shake It - LevanPolka|146.480|DS_16306699
-16544414|Shake More-℃-ute まっさらブルージーンズ|253.877|DS_16544414
-16623929|Shake It - HaruhiOP|67.736|DS_16623929
-1975122|Shake More-Night of Desire vocaloid|256.700|DS_1975122
-2071540|Shake More-Shake It! dance vocaloid|230.662|DS_2071540
-2246199|shake it CaramelDansen|179.391|DS_2246199
-233365|Shake More-T-ara Bo Peep Bo Peep|227.321|DS_233365
-2591625|Shake It - Balalaika|215.147|DS_2591625
-2847308|Shake More-Love and Joy 八王子P|272.283|DS_2847308
-3116736|Shake It - KeroDestiny|182.346|DS_3116736
-3152445|Shake It - ParajikuMiku|201.529|DS_3152445
-3207193|Shake It - Shuffle|36.846|DS_3207193
-3704698|Shake More-Believe (Pitch Up)|240.683|DS_3704698
-3995976|Shake More-Bad Apple!(多舞蹈拼接)|320.159|DS_3995976
-4101987|Shake More-Megu Megu Fire Endless Night|235.969|DS_4101987
-4758013|Shake More-Miku Belly Dance|239.890|DS_4758013
-4759617|Shake It - WhiteLetter|168.480|DS_4759617
-4820971|Shake More-NEXT STAGE vocaloid|270.805|DS_4820971
-5860893|Shake More-daniwellP feat. 初音ミク|238.464|DS_5860893
-5949964|Shake It - MeikoNostalgic|113.447|DS_5949964
-618853|Shake More-Lily Lily Burning Night|239.786|DS_618853
-6501721|Shake It - Matryoshka|171.679|DS_6501721
-6567208|Shake More-EasyPop feat. 巡音ルカ|206.534|DS_6567208
-7297096|Shake More-Melody Line Smiler 初音ミク|204.103|DS_7297096
-7334883|Shake More-Nostalogic MEIKO yuukiss|249.106|DS_7334883
-736737|shake it 琪露诺的完美算术教室|127.390|DS_736737
-753918|Shake Move-Gravity=Reality vocaloid|230.683|DS_753918
-8290757|Love will surely soar |160.117|DS_8290757
-8403152|Shake More-Easy Dance vocaloid|293.746|DS_8403152
-863970|shake it perfectstar|251.353|DS_863970
-8691328|Shake More-GARNiDELiA|240.000|DS_8691328
-9447085|Shake It - GEDDAN|37.812|DS_9447085
-9953520|Shake More-EZFG Cyber Thunder Cider 初音ミク|205.317|DS_9953520
+14488337|Ur-Style (镜音)|232.819|DS_14488337
+14492683|JUMP UP|168.914|DS_14492683
+14738149|【初音ミク_MMD】花弁、それにまつわる音声_花瓣、与之相关的声音|230.298|DS_14738149
+15797106|【V+MMD】夜もすがら君想ふ|243.851|DS_15797106
+16733990|rihanna - さようなら、花泥棒さん|284.464|DS_16733990
