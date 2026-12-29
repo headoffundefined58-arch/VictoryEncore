@@ -121,7 +121,7 @@ namespace
 	{
 		std::vector<float> out(a_in.size(), 0.0f);
 		for (std::size_t i = 0; i < a_in.size(); ++i) {
-			const std::size_t b = std::max<std::size_t>(0, i - a_half);
+			const std::size_t b = i > a_half ? i - a_half : 0;
 			const std::size_t e = std::min(a_in.size(), i + a_half + 1);
 			double sum = 0.0;
 			for (std::size_t j = b; j < e; ++j) {

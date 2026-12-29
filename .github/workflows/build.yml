@@ -79,7 +79,22 @@ jobs:
           -DBUILD_TESTS=OFF -DSKSE_SUPPORT_XBYAK=OFF
 
       - name: Build AE
-        run: cmake --build build_ae --config Release --parallel
+        shell: bash
+        run: |
+          cmake --build build_ae --config Release --parallel > build_ae.log 2>&1
+          rc=$?
+          tail -n 120 build_ae.log
+          exit $rc
+
+      - name: Dump build errors to summary
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f build_ae.log ]; then
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            grep -n -E "error|fatal" build_ae.log | head -n 40 >> "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Collect AE artifact
         shell: pwsh
