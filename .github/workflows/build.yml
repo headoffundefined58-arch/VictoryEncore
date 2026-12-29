@@ -81,10 +81,9 @@ jobs:
       - name: Build AE
         shell: bash
         run: |
-          cmake --build build_ae --config Release --parallel > build_ae.log 2>&1
-          rc=$?
-          tail -n 120 build_ae.log
-          exit $rc
+          # --parallel 2 avoids runner OOM when MSVC compiles all of CommonLibSSE-NG at once
+          cmake --build build_ae --config Release --parallel 2 2>&1 | tee build_ae.log
+          exit ${PIPESTATUS[0]}
 
       - name: Dump build errors to summary
         if: failure()
