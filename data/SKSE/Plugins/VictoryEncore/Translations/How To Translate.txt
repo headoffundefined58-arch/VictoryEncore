@@ -1,0 +1,36 @@
+Translating VictoryEncore's menus
+=================================
+
+You can translate VictoryEncore's menus without touching the DLL. A translation
+is one UTF-8 JSON file, using the same layout as Cinemacam's translations.
+
+1. Copy English.json in this folder and rename the copy to the language name
+   exactly as Skyrim spells it in its own settings, for example:
+   CHINESE.json, JAPANESE.json, RUSSIAN.json, FRENCH.json, GERMAN.json,
+   ITALIAN.json, SPANISH.json or POLISH.json.
+   VictoryEncore then uses it automatically when Skyrim is set to that language.
+   Any other name also works: players pick it from the Language dropdown in the
+   SMF settings page. If no file matches Skyrim's language, English is shown.
+
+2. Each line is the English text, then its translation. Change only the right
+   side, between the quotes:
+
+     "Enable Player Victory Showcase": "启用玩家胜利结算",
+
+   Never change the English on the left: that is how VictoryEncore finds the
+   line. A line left empty ("") shows in English, so you can translate a little
+   at a time.
+
+3. Keep every placeholder exactly as it is, in the same order, and escape quotes
+   as \" and newlines as \n.
+
+4. Chinese, Japanese, Korean, Cyrillic and other alphabets need SKSE Menu
+   Framework's font for them. Players turn it on in
+   SKSE/Plugins/SKSEMenuFramework.ini, under [Fonts], for example
+   EnableChinese = true. Please mention this on your translation's page.
+
+5. Share your translation as its own mod with the file at:
+
+     SKSE/Plugins/VictoryEncore/Translations/<YOUR LANGUAGE>.json
+
+   VictoryEncore's SKSE log records the loaded language on startup.

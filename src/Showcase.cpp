@@ -20,8 +20,7 @@ namespace
 	constexpr const char* kKillmoveTableAlt = "..\\Data\\SKSE\\Plugins\\VictoryEncore\\killmoves.txt";
 	constexpr const char* kPluginName = "VictoryEncore.esl";
 
-	// FormIDs inside VictoryEncore.esl (light plugin local IDs).
-	constexpr RE::FormID kLocalBlackout = 0x002;
+	// Light-plugin local FormIDs.
 	constexpr RE::FormID kLocalFadeUp = 0x003;
 	constexpr RE::FormID kLocalStageDim = 0x004;
 	constexpr RE::FormID kLocalKillCut = 0x005;
@@ -35,16 +34,21 @@ namespace
 	constexpr RE::FormID kVanillaFadeUp = 0xF756E;
 
 	constexpr std::size_t kMaxCaptured = 64;
-	constexpr float kBlackoutDuration = 0.55f;
 	constexpr const char* kDanceTokenGlobal = "VE_DanceToken";
 	constexpr const char* kStagePerformerFaction = "VE_StagePerformer";
-	constexpr const char* kFNISaaMtidle = "FNISaa_mtidle";
+	constexpr const char* kDanceResetEvent = "IdleForceDefaultState";
 
 	std::string Lower(std::string a_value)
 	{
 		std::transform(a_value.begin(), a_value.end(), a_value.begin(),
 			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 		return a_value;
+	}
+
+	bool StartsWith(const std::string& a_value, const char* a_prefix)
+	{
+		const std::string p(a_prefix);
+		return a_value.size() >= p.size() && a_value.compare(0, p.size(), p) == 0;
 	}
 
 	float DegToRad(float a_deg)
@@ -114,8 +118,8 @@ namespace VE
 			if (a_event && a_event->holder) {
 				auto* ref = const_cast<RE::TESObjectREFR*>(a_event->holder);
 				auto* actor = ref->As<RE::Actor>();
-				if (actor && Showcase::Get().ShouldCaptureFrom(actor)) {
-					Showcase::Get().RecordKillmove(a_event->tag.c_str(), actor);
+				if (actor) {
+					Showcase::Get().RecordAction(a_event->tag.c_str(), actor);
 				}
 			}
 			return RE::BSEventNotifyControl::kContinue;
@@ -128,14 +132,18 @@ namespace VE
 		RE::BSEventNotifyControl ProcessEvent(const RE::TESDeathEvent* a_event,
 			RE::BSTEventSource<RE::TESDeathEvent>*) override
 		{
-			if (a_event && a_event->dead) {
-				auto* dying = a_event->actorDying.get();
+			if (a_event && a_event->dead && a_event->actorKiller.get()) {
+				auto* killer = a_event->actorKiller.get()->As<RE::Actor>();
 				auto* player = RE::PlayerCharacter::GetSingleton();
-				if (dying == player && a_event->actorKiller.get()) {
-					auto* killer = a_event->actorKiller.get()->As<RE::Actor>();
-					if (killer && !killer->IsPlayerTeammate() && killer != player) {
-						Showcase::Get().StartKillerShowcase(killer);
-					}
+				Showcase& sc = Showcase::Get();
+				if (a_event->actorDying.get() == player && killer && killer != player &&
+					Settings::Get().npcVictory) {
+					// Only humanoid killers trigger the NPC victory showcase (checked inside).
+					sc.StartNPCShowcase(killer);
+				} else if (killer && killer != player && killer->IsPlayerTeammate() &&
+					Settings::Get().followerVictory) {
+					// Follower scored a kill: remember it as a victory candidate.
+					Showcase::Get().NotifyFollowerKill(killer);
 				}
 			}
 			return RE::BSEventNotifyControl::kContinue;
@@ -169,7 +177,6 @@ namespace VE
 
 	void Showcase::ResolveForms()
 	{
-		imodBlackout = LookupLocal<RE::TESImageSpaceModifier>(kLocalBlackout);
 		imodFadeUp = LookupLocal<RE::TESImageSpaceModifier>(kLocalFadeUp);
 		imodStageDim = LookupLocal<RE::TESImageSpaceModifier>(kLocalStageDim);
 		imodKillCut = LookupLocal<RE::TESImageSpaceModifier>(kLocalKillCut);
@@ -178,9 +185,6 @@ namespace VE
 		stageLightBases[2] = LookupLocal<RE::TESObjectLIGH>(kLocalStageFill);
 		stagePerformerFaction = LookupLocal<RE::TESFaction>(kLocalStagePerformer);
 
-		if (!imodBlackout) {
-			imodBlackout = RE::TESForm::LookupByID<RE::TESImageSpaceModifier>(kVanillaFadeToBlack);
-		}
 		if (!imodFadeUp) {
 			imodFadeUp = RE::TESForm::LookupByID<RE::TESImageSpaceModifier>(kVanillaFadeUp);
 		}
@@ -205,13 +209,12 @@ namespace VE
 				es->AddEventSink<RE::TESDeathEvent>(deathSink);
 			}
 		}
-		spdlog::info("[VictoryEncore] forms: blackout={} fadeUp={} stageDim={} killCut={} "
+		spdlog::info("[VictoryEncore] forms: fadeUp={} stageDim={} killCut={} "
 		             "lights={}/{}/{} danceTokenGlobal={} performerFaction={} humanoidKw={}",
-			imodBlackout != nullptr, imodFadeUp != nullptr, imodStageDim != nullptr,
-			imodKillCut != nullptr, stageLightBases[0] != nullptr,
-			stageLightBases[1] != nullptr, stageLightBases[2] != nullptr,
-			danceTokenGlobal != nullptr, stagePerformerFaction != nullptr,
-			humanoidKeyword != nullptr);
+			imodFadeUp != nullptr, imodStageDim != nullptr, imodKillCut != nullptr,
+			stageLightBases[0] != nullptr, stageLightBases[1] != nullptr,
+			stageLightBases[2] != nullptr, danceTokenGlobal != nullptr,
+			stagePerformerFaction != nullptr, humanoidKeyword != nullptr);
 	}
 
 	void Showcase::Initialize()
@@ -229,10 +232,11 @@ namespace VE
 		const auto& cfg = Settings::Get();
 		MusicCatalog::Get().Select(cfg.musicTrack, cfg);
 		ResolveForms();
-		spdlog::info("[VictoryEncore] live settings applied: followers={} killerShowcase={} "
-		             "track='{}' music={} lang={}",
-			cfg.includeFollowers, cfg.killerVictoryShowcase, cfg.musicTrack,
-			MusicAnalyzer::Get().Cue().edid, cfg.menuLanguage);
+		spdlog::info("[VictoryEncore] live settings applied: player={} follower={} npc={} "
+		             "danceWithFollowers={} partners={} wheel={} track='{}' music={} lang={}",
+			cfg.playerVictory, cfg.followerVictory, cfg.npcVictory,
+			cfg.danceWithFollowers, cfg.dancePartners.size(), cfg.songWheel,
+			cfg.musicTrack, MusicAnalyzer::Get().Cue().edid, cfg.menuLanguage);
 	}
 
 	float Showcase::IntroEnd() const
@@ -259,14 +263,19 @@ namespace VE
 	void Showcase::Reset()
 	{
 		Abort();
+		StopPreview();
 		wasInCombat = false;
+		followerWasInCombat = false;
 		victoryArmed = false;
+		followerVictoryArmed = false;
 		combatEndTimer = 0.0f;
+		followerCombatEndTimer = 0.0f;
 		roster.clear();
 		captured.clear();
 		lastVictim.reset();
-		killerMode = false;
-		killerActor.reset();
+		lastFollowerKiller.reset();
+		killCount = 0;
+		followerKillCount = 0;
 		plan.clear();
 		planIndex = 0;
 		encoreRequested = false;
@@ -282,8 +291,6 @@ namespace VE
 			return false;
 		}
 		const std::string low = Lower(a_event);
-		// Only real VioLens / vanilla killmove animation graph events; never
-		// voice lines, dialogue tags or generic state notifications.
 		if (!knownKillmoves.contains(low)) {
 			return false;
 		}
@@ -292,15 +299,37 @@ namespace VE
 		       low.find("decapitat") != std::string::npos;
 	}
 
+	bool Showcase::IsNormalAttackEvent(const char* a_event) const
+	{
+		if (!a_event || !*a_event) {
+			return false;
+		}
+		const std::string low = Lower(a_event);
+		// Real animation graph attack events only (never dialogue/voice/state noise).
+		static const char* kPrefixes[] = {
+			"attackstart", "attackhit", "attackrelease", "attackpowerstart",
+			"attackpowerrelease", "attackspinstart", "attackspinrelease",
+			"bowrelease", "bowdrawrelease", "castspell", "spellcast",
+			"weaponswing", "meleeattack", "unarmedattack", "dualwield"
+		};
+		for (const char* p : kPrefixes) {
+			if (StartsWith(low, p)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	bool Showcase::ShouldCaptureFrom(RE::Actor* a_actor) const
 	{
 		if (!a_actor) {
 			return false;
 		}
+		const auto& cfg = Settings::Get();
 		if (a_actor == RE::PlayerCharacter::GetSingleton()) {
-			return true;
+			return cfg.playerVictory;
 		}
-		if (Settings::Get().includeFollowers && a_actor->IsPlayerTeammate()) {
+		if (cfg.followerVictory && a_actor->IsPlayerTeammate()) {
 			return true;
 		}
 		for (const auto& handle : roster) {
@@ -311,29 +340,52 @@ namespace VE
 		return false;
 	}
 
-	void Showcase::RecordKillmove(const char* a_event, RE::Actor* a_performer)
+	void Showcase::RecordAction(const char* a_event, RE::Actor* a_performer)
 	{
-		if (!Settings::Get().enabled || phase != Phase::kIdle || killerMode) {
+		if (!a_event || !*a_event || !a_performer || phase != Phase::kIdle || previewMode) {
 			return;
 		}
-		if (!IsKillmoveEvent(a_event)) {
+		const auto& cfg = Settings::Get();
+		if (!cfg.playerVictory && !cfg.followerVictory && !cfg.npcVictory) {
 			return;
 		}
-		std::string name(a_event);
-		if (!captured.empty() && captured.back().event == name) {
+		const bool finisher = IsKillmoveEvent(a_event);
+		const bool attack = !finisher && IsNormalAttackEvent(a_event);
+		if (!finisher && !attack) {
 			return;
 		}
-		CapturedKillmove item;
-		item.event = std::move(name);
-		if (a_performer) {
-			item.performer = RE::NiPointer<RE::Actor>{ a_performer };
+		// Only record actions from actual combat winners (player / follower / engaged combatant).
+		if (!ShouldCaptureFrom(a_performer)) {
+			return;
 		}
+		const std::string name(a_event);
+		if (!captured.empty() && captured.back().event == name && captured.back().performer.get() == a_performer) {
+			return;
+		}
+		CapturedAction item;
+		item.event = name;
+		item.finisher = finisher;
+		item.performer = RE::NiPointer<RE::Actor>{ a_performer };
 		if (captured.size() >= kMaxCaptured) {
 			captured.erase(captured.begin());
 		}
 		captured.push_back(std::move(item));
-		spdlog::info("[VictoryEncore] captured real killmove animation: {} (performer={})",
-			a_event, a_performer ? a_performer->GetName() : "player");
+		if (a_performer->IsPlayerTeammate()) {
+			lastFollowerKiller = RE::NiPointer<RE::Actor>{ a_performer };
+		}
+		spdlog::debug("[VictoryEncore] captured {}: {} ({})",
+			finisher ? "finisher" : "attack", name, a_performer->GetName());
+	}
+
+	void Showcase::NotifyFollowerKill(RE::Actor* a_follower)
+	{
+		if (!a_follower || phase != Phase::kIdle) {
+			return;
+		}
+		lastFollowerKiller = RE::NiPointer<RE::Actor>{ a_follower };
+		++followerKillCount;
+		followerVictoryArmed = true;
+		followerCombatEndTimer = 0.0f;
 	}
 
 	bool Showcase::IsHumanoid(RE::Actor* a_actor) const
@@ -351,23 +403,21 @@ namespace VE
 		return race->HasKeywordString("ActorTypeHumanoid");
 	}
 
-	std::vector<RE::NiPointer<RE::Actor>> Showcase::CollectFollowers(RE::PlayerCharacter* a_player) const
+	std::vector<RE::NiPointer<RE::Actor>> Showcase::CollectFollowers() const
 	{
 		std::vector<RE::NiPointer<RE::Actor>> out;
-		if (!Settings::Get().includeFollowers) {
-			return out;
-		}
+		auto* player = RE::PlayerCharacter::GetSingleton();
 		auto* processLists = RE::ProcessLists::GetSingleton();
-		if (!processLists) {
+		if (!player || !processLists) {
 			return out;
 		}
-		const auto playerPos = a_player->GetPosition();
+		const auto playerPos = player->GetPosition();
 		const float radius = Settings::Get().enemySearchRadius;
 		const float sqRadius = radius * radius;
 		for (auto& handle : processLists->highActorHandles) {
 			auto ptr = handle.get();
 			auto* actor = ptr.get();
-			if (!actor || actor == a_player || actor->IsDead()) {
+			if (!actor || actor == player || actor->IsDead()) {
 				continue;
 			}
 			if (!actor->IsPlayerTeammate()) {
@@ -384,33 +434,52 @@ namespace VE
 		return out;
 	}
 
-	void Showcase::BeginEncounter(RE::PlayerCharacter* a_player)
+	std::vector<std::string> Showcase::GetFollowerNames() const
 	{
+		std::vector<std::string> names;
+		for (const auto& handle : CollectFollowers()) {
+			if (auto* actor = handle.get()) {
+				const std::string n = actor->GetName();
+				if (!n.empty()) {
+					names.push_back(n);
+				}
+			}
+		}
+		std::sort(names.begin(), names.end());
+		names.erase(std::unique(names.begin(), names.end()), names.end());
+		return names;
+	}
+
+	void Showcase::BeginEncounter(RE::Actor* a_actor)
+	{
+		if (!a_actor) {
+			return;
+		}
 		captured.clear();
 		roster.clear();
 		killCount = 0;
 		lastVictim.reset();
 
-		// Register followers even when they are outside the enemy search radius.
-		CollectFollowers(a_player);
+		// Register followers so their finishers/attacks are captured too.
+		CollectFollowers();
 
 		auto* processLists = RE::ProcessLists::GetSingleton();
 		if (processLists) {
 			const auto sqRadius = Settings::Get().enemySearchRadius * Settings::Get().enemySearchRadius;
-			const auto playerPos = a_player->GetPosition();
+			const auto origin = a_actor->GetPosition();
 			for (auto& handle : processLists->highActorHandles) {
 				auto ptr = handle.get();
 				auto* actor = ptr.get();
-				if (!actor || actor == a_player || actor->IsDead()) {
+				if (!actor || actor == a_actor || actor->IsDead()) {
 					continue;
 				}
 				if (actor->IsPlayerTeammate()) {
 					continue;
 				}
-				if (actor->GetPosition().GetSquaredDistance(playerPos) > sqRadius) {
+				if (actor->GetPosition().GetSquaredDistance(origin) > sqRadius) {
 					continue;
 				}
-				if (!actor->IsHostileToActor(a_player)) {
+				if (!actor->IsHostileToActor(a_actor)) {
 					continue;
 				}
 				roster.push_back(std::move(ptr));
@@ -419,12 +488,14 @@ namespace VE
 				}
 			}
 		}
-		spdlog::debug("[VictoryEncore] encounter started, roster={} followers={}",
-			roster.size(), Settings::Get().includeFollowers ? CollectFollowers(a_player).size() : 0);
+		spdlog::debug("[VictoryEncore] encounter started, roster={}", roster.size());
 	}
 
-	void Showcase::TrackDeaths(RE::PlayerCharacter* a_player)
+	void Showcase::TrackDeaths(RE::Actor* a_actor)
 	{
+		if (!a_actor) {
+			return;
+		}
 		for (auto it = roster.begin(); it != roster.end();) {
 			auto* actor = it->get();
 			if (!actor) {
@@ -438,7 +509,7 @@ namespace VE
 				continue;
 			}
 			const auto sqRadius = Settings::Get().enemySearchRadius * Settings::Get().enemySearchRadius;
-			if (actor->GetPosition().GetSquaredDistance(a_player->GetPosition()) > sqRadius * 4.0f) {
+			if (actor->GetPosition().GetSquaredDistance(a_actor->GetPosition()) > sqRadius * 4.0f) {
 				it = roster.erase(it);
 				continue;
 			}
@@ -449,30 +520,39 @@ namespace VE
 	void Showcase::BuildMontagePlan(float a_introEnd)
 	{
 		const auto& cfg = Settings::Get();
-		const float montageTarget = std::max(0.0f, a_introEnd - kBlackoutDuration);
+		// Exact introEnd alignment: dance starts on the beat/bar the intro ends.
+		const float montageTarget = std::max(0.0f, a_introEnd);
 		plan.clear();
-		segmentDuration = cfg.killSegmentDuration;
+		segmentDuration = std::max(0.4f, cfg.killSegmentDuration);
 		if (montageTarget <= 0.01f || captured.empty()) {
-			spdlog::info("[VictoryEncore] no real killmove captured; montage will show beat camera only");
+			spdlog::info("[VictoryEncore] no captured combat action; montage will show beat camera only");
 			return;
 		}
 		const auto count = std::clamp(
-			static_cast<std::size_t>(std::ceil(montageTarget / std::max(0.4f, cfg.killSegmentDuration))),
+			static_cast<std::size_t>(std::ceil(montageTarget / segmentDuration)),
 			std::size_t{ 1 }, std::size_t{ 64 });
-		segmentDuration = std::max(0.4f, montageTarget / static_cast<float>(count));
+		segmentDuration = montageTarget / static_cast<float>(count);
 		for (std::size_t i = 0; i < count; ++i) {
 			plan.push_back(captured[i % captured.size()]);
 		}
-		spdlog::info("[VictoryEncore] montage plan: {:.2f}s / {} segments x {:.2f}s (captured={})",
-			montageTarget, plan.size(), segmentDuration, captured.size());
+		spdlog::info("[VictoryEncore] montage plan: {:.2f}s / {} segments x {:.2f}s "
+		             "(captured={}, finishers={}, attacks={})",
+			montageTarget, plan.size(), segmentDuration, captured.size(),
+			std::count_if(captured.begin(), captured.end(), [](const CapturedAction& a) { return a.finisher; }),
+			captured.size() - static_cast<std::size_t>(
+				std::count_if(captured.begin(), captured.end(), [](const CapturedAction& a) { return a.finisher; })));
 	}
 
-	void Showcase::StartShowcase(RE::PlayerCharacter* a_player)
+	void Showcase::StartShowcase(RE::Actor* a_winner, bool a_npcMode)
 	{
 		const auto& cfg = Settings::Get();
-		if (!cfg.enabled) {
+		if (!a_winner || a_winner->IsDead()) {
 			return;
 		}
+		StopPreview();
+		winner = RE::NiPointer<RE::Actor>{ a_winner };
+		npcMode = a_npcMode;
+
 		const float introEnd = IntroEnd();
 		BuildMontagePlan(introEnd);
 		planIndex = 0;
@@ -485,70 +565,44 @@ namespace VE
 		encoreCount = 0;
 		lastEncoreKeyTime = -100.0f;
 		victoryArmed = false;
+		followerVictoryArmed = false;
 		combatEndTimer = 0.0f;
-		killerMode = false;
+		followerCombatEndTimer = 0.0f;
 
 		SaveCamera();
 		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
+			cam->cameraTarget = a_winner->GetHandle();
 			cam->ForceThirdPerson();
 		}
 		if (imodStageDim) {
 			RE::ImageSpaceModifierInstanceForm::Trigger(imodStageDim, 1.0f, nullptr);
 		}
-		currentMusicEdid = MusicAnalyzer::Get().Cue().edid;
-		if (currentMusicEdid.empty()) {
-			currentMusicEdid = cfg.musicSound;
-		}
+		currentMusicEdid = MusicAnalyzer::Get().Cue().edid.empty()
+			? cfg.musicSound : MusicAnalyzer::Get().Cue().edid;
 		PlayMusic(musicHandle, currentMusicEdid);
-		TriggerSegment(0, a_player);
+		TriggerSegment(0);
 
-		spdlog::info("[VictoryEncore] SHOWCASE START: kills={} captured={} introEnd={:.2f}s "
-		             "montage={:.2f}s segments={} music={} (autoIntro={}, conf={:.2f}, followers={})",
-			killCount, captured.size(), introEnd, std::max(0.0f, introEnd - kBlackoutDuration),
-			plan.size(), currentMusicEdid, cfg.autoDetectIntro && MusicAnalyzer::Get().Cue().detected,
-			MusicAnalyzer::Get().Cue().confidence, cfg.includeFollowers);
+		spdlog::info("[VictoryEncore] SHOWCASE START: winner='{}' npcMode={} kills={} captured={} "
+		             "introEnd={:.2f}s segments={} music={} (autoIntro={}, conf={:.2f})",
+			a_winner->GetName(), npcMode, killCount, captured.size(), introEnd,
+			plan.size(), currentMusicEdid,
+			cfg.autoDetectIntro && MusicAnalyzer::Get().Cue().detected,
+			MusicAnalyzer::Get().Cue().confidence);
 	}
 
-	void Showcase::StartKillerShowcase(RE::Actor* a_killer)
+	void Showcase::StartNPCShowcase(RE::Actor* a_killer)
 	{
 		const auto& cfg = Settings::Get();
-		if (!cfg.enabled || !cfg.killerVictoryShowcase || !a_killer || !IsHumanoid(a_killer)) {
+		if (!cfg.npcVictory || !a_killer || !IsHumanoid(a_killer)) {
 			return;
 		}
 		if (phase != Phase::kIdle) {
 			Abort();
 		}
-		killerMode = true;
-		killerActor = RE::NiPointer<RE::Actor>{ a_killer };
-		SaveCamera();
-		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
-			cam->cameraTarget = a_killer->GetHandle();
-			cam->ForceThirdPerson();
-		}
-		if (imodStageDim) {
-			RE::ImageSpaceModifierInstanceForm::Trigger(imodStageDim, 1.0f, nullptr);
-		}
-		const float introEnd = IntroEnd();
-		BuildMontagePlan(introEnd);
-		planIndex = 0;
-		segmentTimer = 0.0f;
-		phase = Phase::kMontage;
-		phaseTime = 0.0f;
-		montageTime = 0.0f;
-		musicTimer = 0.0f;
-		encoreRequested = false;
-		encoreCount = 0;
-		lastEncoreKeyTime = -100.0f;
-		currentMusicEdid = MusicAnalyzer::Get().Cue().edid.empty()
-			? cfg.musicSound : MusicAnalyzer::Get().Cue().edid;
-		PlayMusic(musicHandle, currentMusicEdid);
-		TriggerSegment(0, nullptr);
-		spdlog::info("[VictoryEncore] KILLER SHOWCASE START: killer='{}' humanoid=1 "
-		             "introEnd={:.2f}s segments={} music={}",
-			a_killer->GetName(), introEnd, plan.size(), currentMusicEdid);
+		StartShowcase(a_killer, true);
 	}
 
-	void Showcase::TriggerSegment(std::size_t a_index, RE::PlayerCharacter* a_player)
+	void Showcase::TriggerSegment(std::size_t a_index)
 	{
 		const auto& cfg = Settings::Get();
 		if (a_index >= plan.size()) {
@@ -557,43 +611,25 @@ namespace VE
 		const auto& item = plan[a_index];
 		auto* performer = item.performer.get();
 		if (!performer) {
-			performer = killerMode ? killerActor.get() : static_cast<RE::Actor*>(a_player);
+			performer = winner.get();
 		}
 		if (!performer) {
 			return;
 		}
-		if (cfg.segmentTransitions && plan.size() > 1) {
-			if (imodKillCut) {
-				RE::ImageSpaceModifierInstanceForm::Stop(imodKillCut);
-				RE::ImageSpaceModifierInstanceForm::Trigger(imodKillCut, 1.0f, nullptr);
-			}
+		if (cfg.segmentTransitions && plan.size() > 1 && imodKillCut) {
+			RE::ImageSpaceModifierInstanceForm::Stop(imodKillCut);
+			RE::ImageSpaceModifierInstanceForm::Trigger(imodKillCut, 1.0f, nullptr);
 			if (auto* cam = RE::PlayerCamera::GetSingleton()) {
-				cam->yaw += DegToRad(24.0f);
+				cam->yaw += DegToRad(18.0f);
 			}
 		}
 		performer->NotifyAnimationGraph(RE::BSFixedString(item.event.c_str()));
-		if (!killerMode && cfg.useCorpseTarget && a_player) {
-			if (auto victim = lastVictim.get()) {
-				victim->NotifyAnimationGraph(RE::BSFixedString(item.event.c_str()));
-			}
+		if (!npcMode && cfg.useCorpseTarget && lastVictim.get()) {
+			lastVictim.get()->NotifyAnimationGraph(RE::BSFixedString(item.event.c_str()));
 		}
-		spdlog::debug("[VictoryEncore] replay segment {}/{}: {} on {}",
-			a_index + 1, plan.size(), item.event, performer->GetName());
-	}
-
-	void Showcase::StartBlackout()
-	{
-		// Music is NOT stopped here: the single track flows through the
-		// blackout into the dance section without any cut or restart.
-		if (imodKillCut) {
-			RE::ImageSpaceModifierInstanceForm::Stop(imodKillCut);
-		}
-		if (imodBlackout) {
-			RE::ImageSpaceModifierInstanceForm::Trigger(imodBlackout, 1.0f, nullptr);
-		}
-		phase = Phase::kBlackout;
-		phaseTime = 0.0f;
-		spdlog::info("[VictoryEncore] blackout transition (music continuous, t={:.1f}s)", musicTimer);
+		spdlog::debug("[VictoryEncore] replay segment {}/{}: {}{} on {}",
+			a_index + 1, plan.size(), item.finisher ? "[finisher] " : "[attack] ",
+			item.event, performer->GetName());
 	}
 
 	void Showcase::SpawnStageLights(RE::Actor* a_center)
@@ -665,11 +701,18 @@ namespace VE
 		stagePerformers.clear();
 	}
 
-	void Showcase::StartDance(RE::Actor* a_centerActor)
+	void Showcase::StartDance()
 	{
 		const auto& cfg = Settings::Get();
-		if (imodBlackout) {
-			RE::ImageSpaceModifierInstanceForm::Stop(imodBlackout);
+		auto* center = winner.get();
+		if (!center) {
+			Abort();
+			return;
+		}
+
+		// Exact introEnd cue: no blackout. Bright reveal + stage glow only.
+		if (imodKillCut) {
+			RE::ImageSpaceModifierInstanceForm::Stop(imodKillCut);
 		}
 		if (imodFadeUp) {
 			RE::ImageSpaceModifierInstanceForm::Trigger(imodFadeUp, 1.0f, nullptr);
@@ -679,24 +722,24 @@ namespace VE
 			RE::ImageSpaceModifierInstanceForm::Trigger(imodStageDim, 1.0f, nullptr);
 		}
 
-		auto* center = a_centerActor;
+		// Camera returns to the winner at the exact beat the intro ends.
+		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
+			cam->cameraTarget = center->GetHandle();
+			cam->ForceThirdPerson();
+		}
+
 		std::vector<RE::NiPointer<RE::Actor>> performers;
-		if (killerMode) {
-			auto* killer = killerActor.get();
-			if (killer) {
-				performers.push_back(killerActor);
-				center = killer;
-			}
-		} else {
-			auto* player = RE::PlayerCharacter::GetSingleton();
-			if (player) {
-				performers.push_back(RE::NiPointer<RE::Actor>{ player });
-				if (!center) {
-					center = player;
+		performers.push_back(RE::NiPointer<RE::Actor>{ center });
+		if (!npcMode && cfg.danceWithFollowers && !cfg.dancePartners.empty()) {
+			for (const auto& handle : CollectFollowers()) {
+				auto* follower = handle.get();
+				if (!follower) {
+					continue;
 				}
-			}
-			for (const auto& f : CollectFollowers(player)) {
-				performers.push_back(f);
+				const std::string name = follower->GetName();
+				if (std::find(cfg.dancePartners.begin(), cfg.dancePartners.end(), name) != cfg.dancePartners.end()) {
+					performers.push_back(handle);
+				}
 			}
 		}
 		AddStagePerformers(performers);
@@ -734,38 +777,32 @@ namespace VE
 				}
 			}
 		}
-		spdlog::info("[VictoryEncore] STAGE LIGHTS UP -> DANCE at introEnd={:.2f}s "
-		             "(key=0x{:X}, music t={:.2f}s/{:.2f}s, no cut, killerMode={})",
-			IntroEnd(), cfg.encoreKey, musicTimer, MusicLen(), killerMode);
+		spdlog::info("[VictoryEncore] DANCE ON BEAT at introEnd={:.2f}s (music t={:.2f}s/{:.2f}s, "
+		             "winner='{}', no blackout)",
+			IntroEnd(), musicTimer, MusicLen(), center->GetName());
 	}
 
 	void Showcase::TriggerCatalogDance(RE::Actor* a_actor, int a_token)
 	{
-		if (!a_actor) {
+		if (!a_actor || a_actor->IsDead()) {
 			return;
 		}
-		if (auto* holder = static_cast<RE::IAnimationGraphManagerHolder*>(a_actor)) {
-			holder->SetGraphVariableInt(RE::BSFixedString(kFNISaaMtidle), 1);
-			holder->SetGraphVariableInt(RE::BSFixedString("FNISaa_mtidle_crc"), 0);
-			holder->SetGraphVariableInt(RE::BSFixedString("FNISaa_crc"), 0);
+		// LDA-R / Let's Dance Again framework: faction + global token select the
+		// single OAR submod; IdleForceDefaultState re-enters MT_Idle so OAR picks it.
+		if (stagePerformerFaction && !a_actor->IsInFaction(stagePerformerFaction)) {
+			a_actor->AddToFaction(stagePerformerFaction, 0);
 		}
-		a_actor->NotifyAnimationGraph(RE::BSFixedString("IdleStop"));
-		a_actor->NotifyAnimationGraph(RE::BSFixedString(kFNISaaMtidle));
+		a_actor->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
 		spdlog::debug("[VictoryEncore] trigger catalog dance token={} actor={}",
 			a_token, a_actor->GetName());
 	}
 
 	void Showcase::ClearCatalogDance(RE::Actor* a_actor)
 	{
-		if (!a_actor) {
+		if (!a_actor || a_actor->IsDead()) {
 			return;
 		}
-		if (auto* holder = static_cast<RE::IAnimationGraphManagerHolder*>(a_actor)) {
-			holder->SetGraphVariableInt(RE::BSFixedString(kFNISaaMtidle), 0);
-		}
-		if (!a_actor->IsDead()) {
-			a_actor->NotifyAnimationGraph(RE::BSFixedString("IdleForceDefaultState"));
-		}
+		a_actor->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
 	}
 
 	void Showcase::StartFadeOut()
@@ -787,9 +824,9 @@ namespace VE
 			RE::ImageSpaceModifierInstanceForm::Stop(imodFadeUp);
 		}
 		RestoreCamera();
-		spdlog::info("[VictoryEncore] normal stop (encores={}, killerMode={})", encoreCount, killerMode);
-		killerMode = false;
-		killerActor.reset();
+		spdlog::info("[VictoryEncore] normal stop (encores={}, npcMode={})", encoreCount, npcMode);
+		winner.reset();
+		npcMode = false;
 	}
 
 	void Showcase::Abort()
@@ -802,9 +839,6 @@ namespace VE
 			danceTokenGlobal->value = 0.0f;
 		}
 		ClearStagePerformers();
-		if (imodBlackout) {
-			RE::ImageSpaceModifierInstanceForm::Stop(imodBlackout);
-		}
 		if (imodFadeUp) {
 			RE::ImageSpaceModifierInstanceForm::Stop(imodFadeUp);
 		}
@@ -817,15 +851,70 @@ namespace VE
 		RestoreCamera();
 		if (phase != Phase::kIdle) {
 			if (auto* player = RE::PlayerCharacter::GetSingleton(); player && !player->IsDead()) {
-				player->NotifyAnimationGraph(RE::BSFixedString("IdleForceDefaultState"));
+				player->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
 			}
 		}
 		phase = Phase::kIdle;
 		plan.clear();
 		planIndex = 0;
 		encoreRequested = false;
-		killerMode = false;
-		killerActor.reset();
+		winner.reset();
+		npcMode = false;
+	}
+
+	void Showcase::PreviewDance(int a_token)
+	{
+		if (previewMode) {
+			StopPreview();
+			return;
+		}
+		const auto& lib = DanceLibrary::Get();
+		const DanceEntry* entry = lib.ByToken(a_token);
+		if (!entry) {
+			spdlog::warn("[VictoryEncore] preview dance token {} not found", a_token);
+			return;
+		}
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player || player->IsDead()) {
+			return;
+		}
+		if (phase != Phase::kIdle) {
+			Abort();
+		}
+		ResolveForms();
+		previewMode = true;
+		previewToken = a_token;
+		activeDanceToken = a_token;
+		if (danceTokenGlobal) {
+			danceTokenGlobal->value = static_cast<float>(a_token);
+		}
+		winner = RE::NiPointer<RE::Actor>{ player };
+		SaveCamera();
+		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
+			cam->cameraTarget = player->GetHandle();
+			cam->ForceThirdPerson();
+		}
+		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
+		TriggerCatalogDance(player, a_token);
+		spdlog::info("[VictoryEncore] DANCE PREVIEW: token={} '{}' ({:.1f}s)",
+			a_token, entry->title, entry->duration);
+	}
+
+	void Showcase::StopPreview()
+	{
+		if (!previewMode) {
+			return;
+		}
+		previewMode = false;
+		previewToken = 0;
+		activeDanceToken = 0;
+		ClearStagePerformers();
+		if (danceTokenGlobal) {
+			danceTokenGlobal->value = 0.0f;
+		}
+		RestoreCamera();
+		winner.reset();
+		spdlog::info("[VictoryEncore] dance preview stopped");
 	}
 
 	bool Showcase::PlayMusic(RE::BSSoundHandle& a_handle, const std::string& a_edid)
@@ -890,7 +979,7 @@ namespace VE
 	void Showcase::ApplyProceduralDance(RE::Actor* a_centerActor)
 	{
 		const auto& cfg = Settings::Get();
-		if (killerMode || activeDanceToken != 0 || !cfg.danceEvent.empty()) {
+		if (npcMode || activeDanceToken != 0 || !cfg.danceEvent.empty()) {
 			return;  // ported OAR dance or external behavior event drives the dance
 		}
 		auto* node3d = a_centerActor ? a_centerActor->Get3D(false) : nullptr;
@@ -980,16 +1069,16 @@ namespace VE
 		bonesSaved = false;
 	}
 
-	void Showcase::UpdateMontage(float a_delta, RE::PlayerCharacter* a_player)
+	void Showcase::UpdateMontage(float a_delta)
 	{
 		const auto& cfg = Settings::Get();
 		phaseTime += a_delta;
 		montageTime += a_delta;
 		musicTimer += a_delta;
 
-		const float montageTarget = std::max(0.0f, IntroEnd() - kBlackoutDuration);
-		if (montageTime >= montageTarget) {
-			StartBlackout();
+		// Exact introEnd cutover - no blackout gap, dance begins on this frame.
+		if (montageTime >= IntroEnd()) {
+			StartDance();
 			return;
 		}
 		if (!plan.empty() && segmentDuration > 0.0f) {
@@ -997,19 +1086,19 @@ namespace VE
 			while (planIndex < next && planIndex < plan.size()) {
 				++planIndex;
 				if (planIndex < plan.size()) {
-					TriggerSegment(planIndex, a_player);
+					TriggerSegment(planIndex);
 				}
 			}
 			segmentTimer = montageTime - static_cast<float>(planIndex) * segmentDuration;
 		}
 	}
 
-	void Showcase::UpdateDance(float a_delta, RE::Actor* a_centerActor)
+	void Showcase::UpdateDance(float a_delta)
 	{
 		const auto& cfg = Settings::Get();
 		phaseTime += a_delta;
 		musicTimer += a_delta;
-		ApplyProceduralDance(a_centerActor);
+		ApplyProceduralDance(winner.get());
 
 		const bool keyDown = Platform::IsKeyDown(cfg.encoreKey);
 		if (keyDown && !hotkeyDownPrev) {
@@ -1034,10 +1123,67 @@ namespace VE
 		}
 	}
 
+	void Showcase::ProtectCamera(RE::PlayerCamera* a_cam, RE::ThirdPersonState* a_tps)
+	{
+		auto* w = winner.get();
+		if (!w || !a_tps || !a_cam) {
+			return;
+		}
+		const auto base = w->GetPosition();
+		const RE::NiPoint3 focus{ base.x, base.y, base.z + 105.0f };
+		RE::NiPoint3 camPos = focus + a_tps->translation;
+
+		// Keep camera in front of walls / collision reported by ThirdPersonState.
+		if (std::isfinite(a_tps->collisionPosValid) && a_tps->collisionPosValid > 0.5f) {
+			const auto hit = a_tps->collisionPos;
+			const float maxDist = std::max(110.0f, focus.GetDistance(hit) - 12.0f);
+			const float curDist = focus.GetDistance(camPos);
+			if (curDist > maxDist && curDist > 1e-3f) {
+				camPos = focus + a_tps->translation * (maxDist / curDist);
+			}
+			if (camPos.z < hit.z + 12.0f) {
+				camPos.z = hit.z + 12.0f;
+			}
+		}
+
+		// Minimum orbit distance so the camera never clips into the winner.
+		constexpr float kMinDist = 105.0f;
+		float dist = focus.GetDistance(camPos);
+		if (dist < kMinDist) {
+			if (dist < 1e-3f) {
+				camPos = focus + RE::NiPoint3{ -kMinDist, 0.0f, 40.0f };
+			} else {
+				camPos = focus + (camPos - focus) * (kMinDist / dist);
+			}
+			dist = kMinDist;
+		}
+
+		// Repel from each dancer's head / torso volume.
+		constexpr float kBodyRadius = 58.0f;
+		for (const auto& handle : stagePerformers) {
+			auto* actor = handle.get();
+			if (!actor) {
+				continue;
+			}
+			const auto p = actor->GetPosition();
+			const RE::NiPoint3 center{ p.x, p.y, p.z + 95.0f };
+			const RE::NiPoint3 diff = camPos - center;
+			const float d = diff.Length();
+			if (d < kBodyRadius && d > 1e-3f) {
+				camPos = center + diff * (kBodyRadius / d);
+			}
+		}
+
+		// Never dip below the winner's feet.
+		camPos.z = std::max(camPos.z, base.z + 22.0f);
+		a_tps->translation = camPos - focus;
+	}
+
 	void Showcase::ApplyCamera(float a_delta)
 	{
 		const auto& cfg = Settings::Get();
-		if (phase != Phase::kMontage && phase != Phase::kDance) {
+		const bool active = phase == Phase::kMontage || phase == Phase::kDance || previewMode;
+		if (!active) {
 			return;
 		}
 		auto* cam = RE::PlayerCamera::GetSingleton();
@@ -1085,6 +1231,10 @@ namespace VE
 			tps->translation = RotateZVec(tps->translation, angle);
 			tps->rotation = RotateQuatZ(tps->rotation, angle);
 		}
+
+		if (phase == Phase::kDance || previewMode) {
+			ProtectCamera(cam, tps);
+		}
 	}
 
 	void Showcase::TickPhase(float a_delta, RE::Actor* a_centerActor)
@@ -1092,17 +1242,10 @@ namespace VE
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		switch (phase) {
 		case Phase::kMontage:
-			UpdateMontage(a_delta, player);
-			break;
-		case Phase::kBlackout:
-			phaseTime += a_delta;
-			musicTimer += a_delta;
-			if (phaseTime >= kBlackoutDuration) {
-				StartDance(a_centerActor);
-			}
+			UpdateMontage(a_delta);
 			break;
 		case Phase::kDance:
-			UpdateDance(a_delta, a_centerActor);
+			UpdateDance(a_delta);
 			break;
 		case Phase::kFadeOut:
 			phaseTime += a_delta;
@@ -1113,6 +1256,8 @@ namespace VE
 		case Phase::kIdle:
 			break;
 		}
+		(void)a_centerActor;
+		(void)player;
 	}
 
 	void Showcase::OnFrame(float a_delta)
@@ -1125,47 +1270,90 @@ namespace VE
 			return;
 		}
 		if (player->IsDead()) {
-			// Player-death killer showcase must still advance through montage,
-			// blackout and dance while the player is dead.
-			if (killerMode && phase != Phase::kIdle) {
-				TickPhase(a_delta, killerActor.get());
+			// Player-death NPC showcase must still advance while the player is dead.
+			if (npcMode && phase != Phase::kIdle) {
+				TickPhase(a_delta, winner.get());
 			} else if (phase != Phase::kIdle) {
 				Abort();
 			}
-			return;
-		}
-
-		if (!cfg.enabled) {
-			if (phase != Phase::kIdle) {
-				Abort();
+			if (previewMode) {
+				StopPreview();
 			}
 			return;
 		}
 
-		if (player->IsInCombat() && phase != Phase::kIdle && !killerMode) {
-			Abort();
+		if (previewMode) {
+			if (!cfg.playerVictory) {
+				StopPreview();
+			}
+			return;
 		}
 
-		const bool inCombat = player->IsInCombat();
-		if (inCombat) {
+		if (phase != Phase::kIdle) {
+			if (player->IsInCombat() && !npcMode) {
+				Abort();
+			} else {
+				TickPhase(a_delta, player);
+			}
+			return;
+		}
+
+		if (!cfg.playerVictory && !cfg.followerVictory && !cfg.npcVictory) {
+			return;
+		}
+
+		const auto& followers = CollectFollowers();
+		bool followerInCombat = false;
+		if (cfg.followerVictory) {
+			for (const auto& handle : followers) {
+				if (auto* f = handle.get(); f && f->IsInCombat()) {
+					followerInCombat = true;
+					break;
+				}
+			}
+		}
+
+		const bool playerInCombat = player->IsInCombat();
+		if (playerInCombat && cfg.playerVictory) {
 			if (!wasInCombat) {
 				BeginEncounter(player);
 				victoryArmed = true;
+				followerVictoryArmed = false;
 			}
 			combatEndTimer = 0.0f;
-		} else if (victoryArmed && phase == Phase::kIdle) {
+		} else if (followerInCombat && cfg.followerVictory) {
+			if (!followerWasInCombat) {
+				BeginEncounter(player);
+				followerVictoryArmed = true;
+				victoryArmed = false;
+			}
+			followerCombatEndTimer = 0.0f;
+		} else if (victoryArmed && cfg.playerVictory) {
 			TrackDeaths(player);
 			combatEndTimer += a_delta;
 			const bool cleared = roster.empty() && !player->GetActorRuntimeData().currentCombatTarget.get();
 			if (cleared && combatEndTimer >= cfg.victoryDelay && killCount >= cfg.minKills) {
-				StartShowcase(player);
+				StartShowcase(player, false);
 			} else if (combatEndTimer > 30.0f) {
 				victoryArmed = false;
-				spdlog::debug("[VictoryEncore] victory window expired");
+				spdlog::debug("[VictoryEncore] player victory window expired");
+			}
+		} else if (followerVictoryArmed && cfg.followerVictory) {
+			TrackDeaths(player);
+			followerCombatEndTimer += a_delta;
+			const bool cleared = roster.empty();
+			if (cleared && followerCombatEndTimer >= cfg.victoryDelay &&
+				followerKillCount >= cfg.minKills && lastFollowerKiller.get() &&
+				!lastFollowerKiller.get()->IsDead()) {
+				StartShowcase(lastFollowerKiller.get(), false);
+			} else if (followerCombatEndTimer > 30.0f) {
+				followerVictoryArmed = false;
+				spdlog::debug("[VictoryEncore] follower victory window expired");
 			}
 		}
-		wasInCombat = inCombat;
-		TickPhase(a_delta, player);
+
+		wasInCombat = playerInCombat;
+		followerWasInCombat = followerInCombat;
 	}
 
 	void Showcase::OnCameraUpdate(float a_delta)

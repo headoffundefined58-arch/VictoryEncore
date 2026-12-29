@@ -1,0 +1,16 @@
+{
+  "Language: translations are community files in SKSE/Plugins/VictoryEncore/Translations/. Skyrim's language loads its matching file automatically; otherwise English is shown.": "菜单语言：翻译是其他玩家制作的、位于 SKSE/Plugins/VictoryEncore/Translations 下的文件。Skyrim 的语言会优先使用以 Skyrim 语言设置命名的那份；否则菜单显示为英语。",
+  "Skyrim's Language": "Skyrim 的语言",
+  "Enable Player Victory Showcase": "启用玩家胜利结算",
+  "Enable Follower Victory Showcase": "启用追随者胜利结算",
+  "Enable NPC Victory Showcase": "启用NPC胜利结算",
+  "Dance With Followers": "获胜者携带随从共舞",
+  "Dance Partners": "伴舞随从",
+  "No followers in your party": "队伍中暂无随从",
+  "Background Music": "背景音乐列表",
+  "Song Wheel (off by default)": "轮盘点歌（默认不启用）",
+  "Hold Space to open the music wheel, choose the dance BGM with the mouse.": "长按空格键打开音乐轮盘，可以通过鼠标选择舞蹈的背景音乐。",
+  "Dance Preview": "舞蹈预览",
+  "Preview Dance": "预览舞蹈",
+  "Stop Preview": "停止预览"
+}

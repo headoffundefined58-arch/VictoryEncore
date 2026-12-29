@@ -1,12 +1,12 @@
-"""Port Shake More / LDA-R dance HKX packs into VictoryEncore's OAR namespace.
+"""Generate LDA-R style OAR configs for the ported VictoryEncore dance pack.
 
-- Source packs: <MOD>/Shake More/DS_<token> - <title>/{female,male}/mt_idle.hkx
+- HKX source (optional, only when present): <MOD>/Shake More/DS_<token> - <title>/{female,male}/mt_idle.hkx
 - Target: <MOD>/meshes/actors/character/animations/OpenAnimationReplacer/
           VictoryEncoreDances/DS_<token>/{config.json,female/mt_idle.hkx,male/mt_idle.hkx}
-- Selection condition uses GLOB VE_DanceToken in VictoryEncore.esl
-  (pluginName + local formID, load-order independent). HKX files are real
-  standalone copies so the mod does not depend on NTFS hardlinks or on the
-  original "Shake More" source folder being present.
+- Selection follows Let's Dance Again / LDA-R: IsInFaction(VE_StagePerformer)
+  AND CompareValues(VE_DanceToken == token). Each submod gets a distinct
+  priority so OAR never reports same-priority conflicts.
+- HKX files are standalone copies (no NTFS hardlinks).
 """
 import json
 import os
@@ -56,7 +56,6 @@ def patch_esl_add_dance_token():
         end = off + 24 + sz
         chunk = bytearray(d[off:end])
         if sig == b"TES4":
-            # HEDR: version(4), numRecords(4), nextObjectID(4)
             hed = chunk.find(b"HEDR")
             assert hed >= 0
             n = u32(chunk, hed + 6 + 4)
@@ -65,8 +64,7 @@ def patch_esl_add_dance_token():
             glob_body = (make_sub(b"EDID", b"VE_DanceToken\0") +
                          make_sub(b"FNAM", b"f") +
                          make_sub(b"FLTV", struct.pack("<f", 0.0)))
-            rec = make_record(b"GLOB", 0x809, glob_body)
-            out.extend(make_group(b"GLOB", [rec]))
+            out.extend(make_group(b"GLOB", [make_record(b"GLOB", 0x809, glob_body)]))
             off = end
             continue
         out.extend(chunk)
@@ -78,22 +76,11 @@ def patch_esl_add_dance_token():
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, ESL)
-    mod_esl = os.path.join(MOD, "VictoryEncore.esl")
-    try:
-        with open(mod_esl, "wb") as f:
-            f.write(bytes(out))
-    except PermissionError:
-        staged = os.path.join(REPO, "staged", "VictoryEncore.esl")
-        os.makedirs(os.path.dirname(staged), exist_ok=True)
-        with open(staged, "wb") as f:
-            f.write(bytes(out))
-        print("MOD ESL locked (game running?); staged copy ->", staged)
     print("VictoryEncore.esl: added GLOB 0x809 VE_DanceToken ->", len(out), "bytes")
 
 
 def copy_standalone(src, dst):
-    """Always write a real standalone copy; break any pre-existing hardlink
-    via atomic replace (no bulk-delete on existing files)."""
+    """Always write a real standalone copy; break any pre-existing hardlink."""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if os.path.exists(dst):
         st = os.stat(dst)
@@ -105,6 +92,33 @@ def copy_standalone(src, dst):
     return "copy"
 
 
+def oar_config(token, title, priority):
+    """LDA-R / Let's Dance Again selection: stage faction + global token."""
+    return {
+        "name": f"VE_{token}",
+        "description": title,
+        "priority": priority,
+        "interruptible": True,
+        "replaceOnEcho": True,
+        "hasCustomBlendTimeOnInterrupt": True,
+        "blendTimeOnInterrupt": 0.15,
+        "conditions": [
+            {
+                "condition": "IsInFaction",
+                "requiredVersion": "1.0.0.0",
+                "Faction": {"pluginName": "VictoryEncore.esl", "formID": "80A"},
+            },
+            {
+                "condition": "CompareValues",
+                "requiredVersion": "1.0.0.0",
+                "Value A": {"form": {"pluginName": "VictoryEncore.esl", "formID": "809"}},
+                "Comparison": "==",
+                "Value B": {"value": token},
+            },
+        ],
+    }
+
+
 def main():
     os.makedirs(OAR_ROOT, exist_ok=True)
     with open(os.path.join(OAR_ROOT, "config.json"), "w", encoding="utf-8") as f:
@@ -114,71 +128,55 @@ def main():
 
     rows = []
     stats = {"copy": 0, "exists": 0}
-    for name in sorted(os.listdir(SRC)):
-        p = os.path.join(SRC, name)
-        if not os.path.isdir(p):
-            continue
-        sj = os.path.join(p, "song.json")
-        if not os.path.exists(sj):
-            continue
-        info = json.load(open(sj, encoding="utf-8-sig"))
-        token = int(info["token"])
-        title = info.get("title", name)
-        duration = float(info.get("duration", 0.0))
-        sub = f"DS_{token}"
+    has_src = os.path.isdir(SRC)
+    if has_src:
+        for name in sorted(os.listdir(SRC)):
+            p = os.path.join(SRC, name)
+            if not os.path.isdir(p):
+                continue
+            sj = os.path.join(p, "song.json")
+            if not os.path.exists(sj):
+                continue
+            info = json.load(open(sj, encoding="utf-8-sig"))
+            token = int(info["token"])
+            title = info.get("title", name)
+            duration = float(info.get("duration", 0.0))
+            sub = f"DS_{token}"
+            dst_dir = os.path.join(OAR_ROOT, sub)
+            os.makedirs(dst_dir, exist_ok=True)
+            for sex in ("female", "male"):
+                src_hkx = os.path.join(p, sex, "mt_idle.hkx")
+                if not os.path.exists(src_hkx):
+                    print("MISSING", src_hkx)
+                    continue
+                stats[copy_standalone(src_hkx, os.path.join(dst_dir, sex, "mt_idle.hkx"))] += 1
+            rows.append(f"{token}|{title}|{duration:.3f}|{sub}")
+        rows.sort(key=lambda r: int(r.split("|")[0]))
+        os.makedirs(os.path.dirname(CATALOG), exist_ok=True)
+        text = "# token|title|duration_sec|oar_submod\n" + "\n".join(rows) + "\n"
+        open(CATALOG, "w", encoding="utf-8").write(text)
+        shutil.copyfile(CATALOG, MOD_CATALOG)
+    else:
+        # Source pack already consumed; rebuild configs from the catalog.
+        for line in open(CATALOG, encoding="utf-8"):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            cols = line.split("|")
+            if len(cols) >= 4:
+                rows.append(cols)
+        print("Shake More source not present; regenerating OAR configs from dances.txt")
+
+    # Unique priority per submod (10 + index): eliminates OAR same-priority conflict warnings.
+    for idx, cols in enumerate(rows):
+        token, title, sub = int(cols[0]), cols[1], cols[3]
         dst_dir = os.path.join(OAR_ROOT, sub)
         os.makedirs(dst_dir, exist_ok=True)
-
-        cfg = {
-            "name": f"VE_{token}",
-            "description": title,
-            "priority": 2147483647,
-            "interruptible": True,
-            "conditions": [
-                {
-                    "condition": "CompareValues",
-                    "requiredVersion": "1.0.0.0",
-                    "Value A": {"form": {"pluginName": "VictoryEncore.esl", "formID": "809"}},
-                    "Comparison": "==",
-                    "Value B": {"value": token},
-                },
-                {
-                    "condition": "OR",
-                    "requiredVersion": "1.0.0.0",
-                    "Conditions": [
-                        {
-                            "condition": "IsActorBase",
-                            "requiredVersion": "1.0.0.0",
-                            "Actor base": {"pluginName": "Skyrim.esm", "formID": "7"}
-                        },
-                        {
-                            "condition": "IsInFaction",
-                            "requiredVersion": "1.0.0.0",
-                            "Faction": {"pluginName": "VictoryEncore.esl", "formID": "80A"}
-                        }
-                    ]
-                }
-            ],
-        }
         with open(os.path.join(dst_dir, "config.json"), "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
+            json.dump(oar_config(token, title, 10 + idx), f, ensure_ascii=False, indent=2)
 
-        for sex in ("female", "male"):
-            src_hkx = os.path.join(p, sex, "mt_idle.hkx")
-            if not os.path.exists(src_hkx):
-                print("MISSING", src_hkx)
-                continue
-            mode = copy_standalone(src_hkx, os.path.join(dst_dir, sex, "mt_idle.hkx"))
-            stats[mode] += 1
-        rows.append(f"{token}|{title}|{duration:.3f}|{sub}")
-
-    os.makedirs(os.path.dirname(CATALOG), exist_ok=True)
-    header = "# token|title|duration_sec|oar_submod\n"
-    text = header + "\n".join(rows) + "\n"
-    open(CATALOG, "w", encoding="utf-8").write(text)
-    shutil.copyfile(CATALOG, MOD_CATALOG)
     patch_esl_add_dance_token()
-    print("dances.txt:", len(rows), "entries; HKX copy stats:", stats)
+    print("dances:", len(rows), "OAR configs; HKX copy stats:", stats)
 
 
 if __name__ == "__main__":

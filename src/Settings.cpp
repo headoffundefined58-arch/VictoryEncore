@@ -106,6 +106,25 @@ namespace
 		return it == a_map.end() ? a_default : it->second;
 	}
 
+	std::vector<std::string> SplitList(const std::string& a_value)
+	{
+		std::vector<std::string> out;
+		std::size_t start = 0;
+		while (start <= a_value.size()) {
+			const auto comma = a_value.find(',', start);
+			const auto part = Trim(comma == std::string::npos
+				? a_value.substr(start) : a_value.substr(start, comma - start));
+			if (!part.empty()) {
+				out.push_back(part);
+			}
+			if (comma == std::string::npos) {
+				break;
+			}
+			start = comma + 1;
+		}
+		return out;
+	}
+
 	std::string IniPath()
 	{
 		{
@@ -137,15 +156,31 @@ namespace VE
 		}
 
 		Settings s{};
-		s.enabled = GetBool(map, "benabled", true);
+		// Migrate legacy menuLanguage = 0/1/2 to Cinemacam-style translation names.
+		const std::string langRaw = GetStr(map, "menulanguage", "");
+		if (langRaw == "0") {
+			s.menuLanguage.clear();
+		} else if (langRaw == "1") {
+			s.menuLanguage = "CHINESE";
+		} else if (langRaw == "2") {
+			s.menuLanguage = "English";
+		} else {
+			s.menuLanguage = langRaw;
+		}
+
+		s.playerVictory = GetBool(map, "bplayervictory", GetBool(map, "benabled", true));
+		s.followerVictory = GetBool(map, "bfollowervictory", true);
+		s.npcVictory = GetBool(map, "bnpcvictory", GetBool(map, "bkillervictoryshowcase", true));
+		s.danceWithFollowers = GetBool(map, "bdancewithfollowers", GetBool(map, "bincludefollowers", true));
+		s.songWheel = GetBool(map, "bsongwheel", false);
+		s.musicTrack = GetStr(map, "musictrack", "");
+		s.dancePartners = SplitList(GetStr(map, "dancepartners", ""));
+
 		s.encoreKey = GetInt(map, "encorekey", 0x79);
 		s.encoreWindow = GetFloat(map, "encorewindow", 3.0f);
 		s.victoryDelay = GetFloat(map, "victorydelay", 1.2f);
 		s.enemySearchRadius = GetFloat(map, "enemysearchradius", 12000.0f);
 		s.minKills = GetInt(map, "minkills", 1);
-		s.includeFollowers = GetBool(map, "bincludefollowers", true);
-		s.killerVictoryShowcase = GetBool(map, "bkillervictoryshowcase", true);
-		s.menuLanguage = std::clamp(GetInt(map, "menulanguage", 0), 0, 2);
 		s.introDuration = GetFloat(map, "introduration", 20.0f);
 		s.autoDetectIntro = GetBool(map, "bautodetectintro", true);
 		s.introMin = GetFloat(map, "intromin", 3.0f);
@@ -164,10 +199,10 @@ namespace VE
 		s.useCorpseTarget = GetBool(map, "busecorpsetarget", false);
 		s.musicSound = GetStr(map, "musicsound", "VE_ShowcaseMusic");
 		s.musicFile = GetStr(map, "musicfile", "Data\\Sound\\SFX\\VictoryEncore\\showcase.wav");
-		s.musicTrack = GetStr(map, "musictrack", "");
 		s.musicDuration = GetFloat(map, "musicduration", 32.0f);
 		s.musicVolume = GetFloat(map, "musicvolume", 0.85f);
-		s.useCatalogDance = GetBool(map, "usecatalogdance", true);
+		s.useCatalogDance = GetBool(map, "busecatalogdance",
+			GetBool(map, "usecatalogdance", true));
 		s.danceToken = GetInt(map, "dancetoken", 0);
 		s.danceEvent = GetStr(map, "danceevent", "");
 
@@ -180,15 +215,13 @@ namespace VE
 		s.introMax = std::max(s.introMin + 1.0f, s.introMax);
 		s.enemySearchRadius = std::max(500.0f, s.enemySearchRadius);
 		s.victoryDelay = std::max(0.1f, s.victoryDelay);
-		s.menuLanguage = std::clamp(s.menuLanguage, 0, 2);
 
 		g_settings = s;
-		spdlog::info("[VictoryEncore] settings loaded: encoreKey=0x{:X} autoIntro={} "
-		             "fallbackIntro={:.1f}s music={} track='{}' file='{}' followers={} "
-		             "killerShowcase={} lang={} catalogDance={} danceToken={}",
-			s.encoreKey, s.autoDetectIntro, s.introDuration, s.musicSound,
-			s.musicTrack, s.musicFile, s.includeFollowers, s.killerVictoryShowcase,
-			s.menuLanguage, s.useCatalogDance, s.danceToken);
+		spdlog::info("[VictoryEncore] settings loaded: player={} follower={} npc={} "
+		             "danceWithFollowers={} partners={} wheel={} lang='{}' track='{}'",
+			s.playerVictory, s.followerVictory, s.npcVictory,
+			s.danceWithFollowers, s.dancePartners.size(), s.songWheel,
+			s.menuLanguage, s.musicTrack);
 	}
 
 	void Settings::Save()
@@ -205,16 +238,25 @@ namespace VE
 		}
 
 		const auto& s = g_settings;
+		std::string partners;
+		for (std::size_t i = 0; i < s.dancePartners.size(); ++i) {
+			if (i) partners += ",";
+			partners += s.dancePartners[i];
+		}
 		const std::vector<std::pair<const char*, std::string>> values = {
-			{ "benabled", s.enabled ? "1" : "0" },
+			{ "bplayervictory", s.playerVictory ? "1" : "0" },
+			{ "bfollowervictory", s.followerVictory ? "1" : "0" },
+			{ "bnpcvictory", s.npcVictory ? "1" : "0" },
+			{ "bdancewithfollowers", s.danceWithFollowers ? "1" : "0" },
+			{ "dancepartners", partners },
+			{ "bsongwheel", s.songWheel ? "1" : "0" },
+			{ "menulanguage", s.menuLanguage },
+			{ "musictrack", s.musicTrack },
 			{ "encorekey", fmt::format("0x{:X}", s.encoreKey) },
 			{ "encorewindow", fmt::format("{:.2f}", s.encoreWindow) },
 			{ "victorydelay", fmt::format("{:.2f}", s.victoryDelay) },
 			{ "enemysearchradius", fmt::format("{:.1f}", s.enemySearchRadius) },
 			{ "minkills", std::to_string(s.minKills) },
-			{ "bincludefollowers", s.includeFollowers ? "1" : "0" },
-			{ "bkillervictoryshowcase", s.killerVictoryShowcase ? "1" : "0" },
-			{ "menulanguage", std::to_string(s.menuLanguage) },
 			{ "introduration", fmt::format("{:.2f}", s.introDuration) },
 			{ "bautodetectintro", s.autoDetectIntro ? "1" : "0" },
 			{ "intromin", fmt::format("{:.2f}", s.introMin) },
@@ -225,7 +267,7 @@ namespace VE
 			{ "bpm", fmt::format("{:.1f}", s.bpm) },
 			{ "beatshakestrength", fmt::format("{:.2f}", s.beatShakeStrength) },
 			{ "dollyzoomstrength", fmt::format("{:.2f}", s.dollyZoomStrength) },
-			{ "cameraorbitspeed", fmt::format("{:.2f}", s.cameraOrbitSpeed) },
+			{ "cameraorbitspeed", fmt::format("{:.1f}", s.cameraOrbitSpeed) },
 			{ "stagelightr", fmt::format("{:.3f}", s.stageLightR) },
 			{ "stagelightg", fmt::format("{:.3f}", s.stageLightG) },
 			{ "stagelightb", fmt::format("{:.3f}", s.stageLightB) },
@@ -233,7 +275,6 @@ namespace VE
 			{ "busecorpsetarget", s.useCorpseTarget ? "1" : "0" },
 			{ "musicsound", s.musicSound },
 			{ "musicfile", s.musicFile },
-			{ "musictrack", s.musicTrack },
 			{ "musicduration", fmt::format("{:.2f}", s.musicDuration) },
 			{ "musicvolume", fmt::format("{:.2f}", s.musicVolume) },
 			{ "usecatalogdance", s.useCatalogDance ? "1" : "0" },
@@ -242,8 +283,8 @@ namespace VE
 		};
 
 		std::vector<bool> written(values.size(), false);
-		for (auto& line : lines) {
-			const auto trimmed = Trim(line);
+		for (auto& l : lines) {
+			const auto trimmed = Trim(l);
 			if (trimmed.empty() || trimmed[0] == ';' || trimmed[0] == '#' || trimmed[0] == '[') {
 				continue;
 			}
@@ -254,9 +295,9 @@ namespace VE
 			const auto key = Lower(Trim(trimmed.substr(0, eq)));
 			for (std::size_t i = 0; i < values.size(); ++i) {
 				if (key == values[i].first) {
-					const auto indent = line.find_first_not_of(" \t");
-					line = (indent == std::string::npos ? std::string{} : line.substr(0, indent)) +
-					       values[i].first + " = " + values[i].second;
+					const auto indent = l.find_first_not_of(" \t");
+					l = (indent == std::string::npos ? std::string{} : l.substr(0, indent)) +
+					    values[i].first + " = " + values[i].second;
 					written[i] = true;
 					break;
 				}
@@ -269,17 +310,19 @@ namespace VE
 			if (written[i]) {
 				continue;
 			}
-			std::string want;
 			const std::string k = values[i].first;
-			if (k == "encorekey" || k == "encorewindow" || k == "benabled") {
+			std::string want;
+			if (k == "bplayervictory" || k == "bfollowervictory" || k == "bnpcvictory" ||
+			    k == "bdancewithfollowers" || k == "dancepartners" || k == "bsongwheel" ||
+			    k == "menulanguage" || k == "encorekey" || k == "encorewindow") {
 				want = "General";
-			} else if (k == "victorydelay" || k == "enemysearchradius" || k == "minkills" ||
-			           k == "bincludefollowers" || k == "bkillervictoryshowcase") {
+			} else if (k == "victorydelay" || k == "enemysearchradius" || k == "minkills") {
 				want = "Combat";
-			} else if (k == "introduration" || k == "killsegmentduration" || k == "bsegmenttransitions" ||
-			           k == "bpm" || k == "beatshakestrength" || k == "dollyzoomstrength" ||
-			           k == "cameraorbitspeed" || k == "stagelightr" || k == "stagelightg" ||
-			           k == "stagelightb" || k == "stagelightintensity" || k == "busecorpsetarget") {
+			} else if (k == "introduration" || k == "killsegmentduration" ||
+			           k == "bsegmenttransitions" || k == "bpm" || k == "beatshakestrength" ||
+			           k == "dollyzoomstrength" || k == "cameraorbitspeed" ||
+			           k == "stagelightr" || k == "stagelightg" || k == "stagelightb" ||
+			           k == "stagelightintensity" || k == "busecorpsetarget") {
 				want = "Showcase";
 			} else if (k == "musicsound" || k == "musicfile" || k == "musictrack" ||
 			           k == "bautodetectintro" || k == "intromin" || k == "intromax" ||
@@ -293,7 +336,7 @@ namespace VE
 				lines.push_back("[" + want + "]");
 				section = want;
 			}
-			lines.push_back(std::string(values[i].first) + " = " + values[i].second);
+			lines.push_back(k + " = " + values[i].second);
 		}
 
 		std::ofstream out(path, std::ios::trunc);
@@ -301,10 +344,10 @@ namespace VE
 			spdlog::warn("[VictoryEncore] cannot save ini: {}", path);
 			return;
 		}
-		for (const auto& line : lines) {
-			out << line << '\n';
+		for (const auto& l : lines) {
+			out << l << '\n';
 		}
-		spdlog::info("[VictoryEncore] settings saved to {}", path);
+		spdlog::info("[VictoryEncore] settings auto-saved to {}", path);
 	}
 
 	const Settings& Settings::Get()

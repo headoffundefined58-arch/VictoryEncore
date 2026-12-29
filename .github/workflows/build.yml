@@ -113,6 +113,9 @@ jobs:
           if (Test-Path "data/SKSE/Plugins/VictoryEncore/dances.txt") {
             Copy-Item "data/SKSE/Plugins/VictoryEncore/dances.txt" "dist/SKSE/Plugins/VictoryEncore/"
           }
+          if (Test-Path "data/SKSE/Plugins/VictoryEncore/Translations") {
+            Copy-Item "data/SKSE/Plugins/VictoryEncore/Translations" "dist/SKSE/Plugins/VictoryEncore/" -Recurse
+          }
 
       - name: Verify DLL exports and imports
         shell: bash

@@ -18,22 +18,25 @@ namespace VE
 	public:
 		static Showcase& Get();
 
-		void RecordKillmove(const char* a_event, RE::Actor* a_performer);
+		void RecordAction(const char* a_event, RE::Actor* a_performer);
+		void NotifyFollowerKill(RE::Actor* a_follower);
 		[[nodiscard]] bool ShouldCaptureFrom(RE::Actor* a_actor) const;
+		[[nodiscard]] std::vector<std::string> GetFollowerNames() const;
 		void Initialize();
 		void Reset();
 		void OnSettingsChanged();
-		void StartKillerShowcase(RE::Actor* a_killer);
+		void StartNPCShowcase(RE::Actor* a_killer);
+		void PreviewDance(int a_token);
+		void StopPreview();
+		[[nodiscard]] bool IsPreviewing() const noexcept { return previewMode; }
 		void OnFrame(float a_delta);
 		void OnCameraUpdate(float a_delta);
 
 	private:
-		void TickPhase(float a_delta, RE::Actor* a_centerActor);
 		enum class Phase
 		{
 			kIdle,
 			kMontage,
-			kBlackout,
 			kDance,
 			kFadeOut,
 		};
@@ -44,80 +47,88 @@ namespace VE
 			RE::NiMatrix3 rotate;
 		};
 
-		struct CapturedKillmove
+		struct CapturedAction
 		{
 			std::string                 event{};
 			RE::NiPointer<RE::Actor>    performer{};
+			bool                        finisher{ false };
 		};
 
-		Phase                              phase{ Phase::kIdle };
-		float                              clock{ 0.0f };
-		float                              phaseTime{ 0.0f };
-		float                              montageTime{ 0.0f };
-		float                              musicTimer{ 0.0f };
-		float                              segmentDuration{ 2.2f };
+		Phase                                phase{ Phase::kIdle };
+		float                                clock{ 0.0f };
+		float                                phaseTime{ 0.0f };
+		float                                montageTime{ 0.0f };
+		float                                musicTimer{ 0.0f };
+		float                                segmentDuration{ 2.2f };
 
-		bool                               wasInCombat{ false };
-		bool                               victoryArmed{ false };
-		float                              combatEndTimer{ 0.0f };
-		int                                killCount{ 0 };
+		bool                                 wasInCombat{ false };
+		bool                                 followerWasInCombat{ false };
+		bool                                 victoryArmed{ false };
+		bool                                 followerVictoryArmed{ false };
+		float                                combatEndTimer{ 0.0f };
+		float                                followerCombatEndTimer{ 0.0f };
+		int                                  killCount{ 0 };
+		int                                  followerKillCount{ 0 };
 		std::vector<RE::NiPointer<RE::Actor>> roster{};
-		std::vector<CapturedKillmove>      captured{};
-		RE::NiPointer<RE::Actor>           lastVictim{};
+		std::vector<CapturedAction>          captured{};
+		RE::NiPointer<RE::Actor>             lastVictim{};
+		RE::NiPointer<RE::Actor>             lastFollowerKiller{};
 
-		bool                               killerMode{ false };
-		RE::NiPointer<RE::Actor>           killerActor{};
-
-		std::unordered_set<std::string>    knownKillmoves{};
-		std::vector<CapturedKillmove>      plan{};
-		std::size_t                        planIndex{ 0 };
-		float                              segmentTimer{ 0.0f };
-
-		bool                               encoreRequested{ false };
-		float                              lastEncoreKeyTime{ -100.0f };
-		bool                               hotkeyDownPrev{ false };
-		int                                encoreCount{ 0 };
-
-		RE::BSSoundHandle                  musicHandle{};
-		RE::TESGlobal*                     danceTokenGlobal{ nullptr };
-		RE::TESFaction*                    stagePerformerFaction{ nullptr };
-		RE::BGSKeyword*                    humanoidKeyword{ nullptr };
-		std::string                        currentMusicEdid{};
-		int                                activeDanceToken{ 0 };
-		int                                lastDanceToken{ 0 };
+		bool                                 npcMode{ false };
+		RE::NiPointer<RE::Actor>             winner{};
 		std::vector<RE::NiPointer<RE::Actor>> stagePerformers{};
 
-		RE::TESImageSpaceModifier*         imodBlackout{ nullptr };
-		RE::TESImageSpaceModifier*         imodFadeUp{ nullptr };
-		RE::TESImageSpaceModifier*         imodStageDim{ nullptr };
-		RE::TESImageSpaceModifier*         imodKillCut{ nullptr };
-		std::array<RE::TESObjectLIGH*, 3>  stageLightBases{ nullptr, nullptr, nullptr };
-		std::vector<RE::ObjectRefHandle>   stageLights{};
+		std::unordered_set<std::string>      knownKillmoves{};
+		std::vector<CapturedAction>          plan{};
+		std::size_t                          planIndex{ 0 };
+		float                                segmentTimer{ 0.0f };
 
-		bool                               cameraSaved{ false };
-		bool                               savedFirstPerson{ false };
-		float                              savedWorldFOV{ 80.0f };
-		RE::ActorHandle                    savedCameraTarget{};
-		bool                               bonesSaved{ false };
+		bool                                 encoreRequested{ false };
+		float                                lastEncoreKeyTime{ -100.0f };
+		bool                                 hotkeyDownPrev{ false };
+		int                                  encoreCount{ 0 };
+
+		bool                                 previewMode{ false };
+		int                                  previewToken{ 0 };
+
+		RE::BSSoundHandle                    musicHandle{};
+		RE::TESGlobal*                       danceTokenGlobal{ nullptr };
+		RE::TESFaction*                      stagePerformerFaction{ nullptr };
+		RE::BGSKeyword*                      humanoidKeyword{ nullptr };
+		std::string                          currentMusicEdid{};
+		int                                  activeDanceToken{ 0 };
+		int                                  lastDanceToken{ 0 };
+
+		RE::TESImageSpaceModifier*           imodFadeUp{ nullptr };
+		RE::TESImageSpaceModifier*           imodStageDim{ nullptr };
+		RE::TESImageSpaceModifier*           imodKillCut{ nullptr };
+		std::array<RE::TESObjectLIGH*, 3>    stageLightBases{ nullptr, nullptr, nullptr };
+		std::vector<RE::ObjectRefHandle>     stageLights{};
+
+		bool                                 cameraSaved{ false };
+		bool                                 savedFirstPerson{ false };
+		float                                savedWorldFOV{ 80.0f };
+		RE::ActorHandle                      savedCameraTarget{};
+		bool                                 bonesSaved{ false };
 		std::unordered_map<RE::NiAVObject*, SavedBone> savedBones{};
 
-		AnimEventSink*                     sink{ nullptr };
-		DeathEventSink*                    deathSink{ nullptr };
+		AnimEventSink*                       sink{ nullptr };
+		DeathEventSink*                      deathSink{ nullptr };
 
 		Showcase() = default;
 		Showcase(const Showcase&) = delete;
 		Showcase& operator=(const Showcase&) = delete;
 
+		void TickPhase(float a_delta, RE::Actor* a_centerActor);
 		void LoadKillmoveTable();
 		void ResolveForms();
 		[[nodiscard]] bool IsHumanoid(RE::Actor* a_actor) const;
-		[[nodiscard]] std::vector<RE::NiPointer<RE::Actor>> CollectFollowers(RE::PlayerCharacter* a_player) const;
-		void BeginEncounter(RE::PlayerCharacter* a_player);
-		void TrackDeaths(RE::PlayerCharacter* a_player);
+		[[nodiscard]] std::vector<RE::NiPointer<RE::Actor>> CollectFollowers() const;
+		void BeginEncounter(RE::Actor* a_actor);
+		void TrackDeaths(RE::Actor* a_actor);
 		void BuildMontagePlan(float a_introEnd);
-		void StartShowcase(RE::PlayerCharacter* a_player);
-		void StartBlackout();
-		void StartDance(RE::Actor* a_centerActor);
+		void StartShowcase(RE::Actor* a_winner, bool a_npcMode);
+		void StartDance();
 		void TriggerCatalogDance(RE::Actor* a_actor, int a_token);
 		void ClearCatalogDance(RE::Actor* a_actor);
 		void AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors);
@@ -125,9 +136,9 @@ namespace VE
 		void StartFadeOut();
 		void Abort();
 
-		void TriggerSegment(std::size_t a_index, RE::PlayerCharacter* a_player);
-		void UpdateMontage(float a_delta, RE::PlayerCharacter* a_player);
-		void UpdateDance(float a_delta, RE::Actor* a_centerActor);
+		void TriggerSegment(std::size_t a_index);
+		void UpdateMontage(float a_delta);
+		void UpdateDance(float a_delta);
 		void ApplyProceduralDance(RE::Actor* a_centerActor);
 		void RestoreBones();
 		void SpawnStageLights(RE::Actor* a_center);
@@ -138,8 +149,10 @@ namespace VE
 		void SaveCamera();
 		void RestoreCamera();
 		void ApplyCamera(float a_delta);
+		void ProtectCamera(RE::PlayerCamera* a_cam, RE::ThirdPersonState* a_tps);
 
 		[[nodiscard]] bool IsKillmoveEvent(const char* a_event) const;
+		[[nodiscard]] bool IsNormalAttackEvent(const char* a_event) const;
 		[[nodiscard]] float IntroEnd() const;
 		[[nodiscard]] float MusicLen() const;
 		[[nodiscard]] float BeatBPM() const;

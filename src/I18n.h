@@ -1,51 +1,36 @@
 #pragma once
 
+#include <string>
+#include <vector>
+
 namespace VE
 {
 	namespace I18n
 	{
 		enum class Str : int
 		{
-			Title,
-			Language,
-			LangDefault,
-			LangChinese,
-			LangEnglish,
-			General,
-			Enabled,
-			Followers,
-			KillerShowcase,
-			Music,
-			Track,
-			TrackHint,
-			PrevTrack,
-			NextTrack,
-			AutoIntro,
-			IntroFallback,
-			IntroMin,
-			IntroMax,
-			AutoBPM,
-			Volume,
-			Rescan,
-			Showcase,
-			SegmentDuration,
-			Transitions,
-			BeatShake,
-			DollyZoom,
-			OrbitSpeed,
-			EncoreKey,
-			Dance,
-			UseCatalog,
-			RandomDance,
-			DanceChoice,
-			Save,
-			Saved,
-			DetectInfo,
+			LanguageHint,
+			SkyrimLanguage,
+			PlayerVictory,
+			FollowerVictory,
+			NpcVictory,
+			DanceWithFollowers,
+			DancePartners,
+			NoFollowers,
+			MusicList,
+			SongWheel,
+			SongWheelHint,
+			DancePreview,
+			PreviewDance,
+			StopPreview,
 			Count
 		};
 
-		void SetSystemChinese(bool a_chinese);
-		[[nodiscard]] bool IsChinese();
+		// Cinemacam-compatible JSON translations: key = English string, value = localized string.
+		void LoadTranslations();
+		[[nodiscard]] const std::vector<std::string>& AvailableLanguages();
+		[[nodiscard]] const std::string& SkyrimLanguage();
+		[[nodiscard]] const char* ActiveLanguageName();
 		[[nodiscard]] const char* T(Str a_key);
 	}
 }
