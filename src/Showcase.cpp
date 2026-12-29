@@ -326,7 +326,7 @@ namespace VE
 		CapturedKillmove item;
 		item.event = std::move(name);
 		if (a_performer) {
-			item.performer = a_performer->GetHandle();
+			item.performer = RE::NiPointer<RE::Actor>{ a_performer };
 		}
 		if (captured.size() >= kMaxCaptured) {
 			captured.erase(captured.begin());
@@ -351,9 +351,9 @@ namespace VE
 		return race->HasKeywordString("ActorTypeHumanoid");
 	}
 
-	std::vector<RE::ActorHandle> Showcase::CollectFollowers(RE::PlayerCharacter* a_player) const
+	std::vector<RE::NiPointer<RE::Actor>> Showcase::CollectFollowers(RE::PlayerCharacter* a_player) const
 	{
-		std::vector<RE::ActorHandle> out;
+		std::vector<RE::NiPointer<RE::Actor>> out;
 		if (!Settings::Get().includeFollowers) {
 			return out;
 		}
@@ -365,7 +365,8 @@ namespace VE
 		const float radius = Settings::Get().enemySearchRadius;
 		const float sqRadius = radius * radius;
 		for (auto& handle : processLists->highActorHandles) {
-			auto actor = handle.get();
+			auto ptr = handle.get();
+			auto* actor = ptr.get();
 			if (!actor || actor == a_player || actor->IsDead()) {
 				continue;
 			}
@@ -375,7 +376,7 @@ namespace VE
 			if (actor->GetPosition().GetSquaredDistance(playerPos) > sqRadius) {
 				continue;
 			}
-			out.push_back(handle);
+			out.push_back(std::move(ptr));
 			if (sink) {
 				actor->AddAnimationGraphEventSink(sink);
 			}
@@ -398,8 +399,9 @@ namespace VE
 			const auto sqRadius = Settings::Get().enemySearchRadius * Settings::Get().enemySearchRadius;
 			const auto playerPos = a_player->GetPosition();
 			for (auto& handle : processLists->highActorHandles) {
-				auto actor = handle.get();
-				if (!actor || actor.get() == a_player || actor->IsDead()) {
+				auto ptr = handle.get();
+				auto* actor = ptr.get();
+				if (!actor || actor == a_player || actor->IsDead()) {
 					continue;
 				}
 				if (actor->IsPlayerTeammate()) {
@@ -411,7 +413,7 @@ namespace VE
 				if (!actor->IsHostileToActor(a_player)) {
 					continue;
 				}
-				roster.push_back(handle);
+				roster.push_back(std::move(ptr));
 				if (sink) {
 					actor->AddAnimationGraphEventSink(sink);
 				}
@@ -424,7 +426,7 @@ namespace VE
 	void Showcase::TrackDeaths(RE::PlayerCharacter* a_player)
 	{
 		for (auto it = roster.begin(); it != roster.end();) {
-			auto actor = it->get();
+			auto* actor = it->get();
 			if (!actor) {
 				it = roster.erase(it);
 				continue;
@@ -517,7 +519,7 @@ namespace VE
 			Abort();
 		}
 		killerMode = true;
-		killerActor = a_killer->GetHandle();
+		killerActor = RE::NiPointer<RE::Actor>{ a_killer };
 		SaveCamera();
 		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
 			cam->cameraTarget = a_killer->GetHandle();
@@ -633,7 +635,7 @@ namespace VE
 		stageLights.clear();
 	}
 
-	void Showcase::AddStagePerformers(const std::vector<RE::ActorHandle>& a_actors)
+	void Showcase::AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors)
 	{
 		ClearStagePerformers();
 		for (const auto& handle : a_actors) {
@@ -678,7 +680,7 @@ namespace VE
 		}
 
 		auto* center = static_cast<RE::Actor*>(a_player);
-		std::vector<RE::ActorHandle> performers;
+		std::vector<RE::NiPointer<RE::Actor>> performers;
 		if (killerMode) {
 			auto* killer = killerActor.get();
 			if (killer) {
@@ -687,7 +689,7 @@ namespace VE
 			}
 		} else {
 			if (a_player) {
-				performers.push_back(a_player->GetHandle());
+				performers.push_back(RE::NiPointer<RE::Actor>{ a_player });
 			}
 			for (const auto& f : CollectFollowers(a_player)) {
 				performers.push_back(f);

@@ -45,8 +45,8 @@ namespace VE
 
 		struct CapturedKillmove
 		{
-			std::string      event{};
-			RE::ActorHandle  performer{};
+			std::string                 event{};
+			RE::NiPointer<RE::Actor>    performer{};
 		};
 
 		Phase                              phase{ Phase::kIdle };
@@ -60,12 +60,12 @@ namespace VE
 		bool                               victoryArmed{ false };
 		float                              combatEndTimer{ 0.0f };
 		int                                killCount{ 0 };
-		std::vector<RE::ActorHandle>       roster{};
+		std::vector<RE::NiPointer<RE::Actor>> roster{};
 		std::vector<CapturedKillmove>      captured{};
-		RE::ActorHandle                    lastVictim{};
+		RE::NiPointer<RE::Actor>           lastVictim{};
 
 		bool                               killerMode{ false };
-		RE::ActorHandle                    killerActor{};
+		RE::NiPointer<RE::Actor>           killerActor{};
 
 		std::unordered_set<std::string>    knownKillmoves{};
 		std::vector<CapturedKillmove>      plan{};
@@ -84,7 +84,7 @@ namespace VE
 		std::string                        currentMusicEdid{};
 		int                                activeDanceToken{ 0 };
 		int                                lastDanceToken{ 0 };
-		std::vector<RE::ActorHandle>       stagePerformers{};
+		std::vector<RE::NiPointer<RE::Actor>> stagePerformers{};
 
 		RE::TESImageSpaceModifier*         imodBlackout{ nullptr };
 		RE::TESImageSpaceModifier*         imodFadeUp{ nullptr };
@@ -110,7 +110,7 @@ namespace VE
 		void LoadKillmoveTable();
 		void ResolveForms();
 		[[nodiscard]] bool IsHumanoid(RE::Actor* a_actor) const;
-		[[nodiscard]] std::vector<RE::ActorHandle> CollectFollowers(RE::PlayerCharacter* a_player) const;
+		[[nodiscard]] std::vector<RE::NiPointer<RE::Actor>> CollectFollowers(RE::PlayerCharacter* a_player) const;
 		void BeginEncounter(RE::PlayerCharacter* a_player);
 		void TrackDeaths(RE::PlayerCharacter* a_player);
 		void BuildMontagePlan(float a_introEnd);
@@ -119,7 +119,7 @@ namespace VE
 		void StartDance(RE::PlayerCharacter* a_player);
 		void TriggerCatalogDance(RE::Actor* a_actor, int a_token);
 		void ClearCatalogDance(RE::Actor* a_actor);
-		void AddStagePerformers(const std::vector<RE::ActorHandle>& a_actors);
+		void AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors);
 		void ClearStagePerformers();
 		void StartFadeOut();
 		void Abort();
