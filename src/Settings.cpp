@@ -6,8 +6,10 @@
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace
 {
@@ -103,6 +105,23 @@ namespace
 		const auto it = a_map.find(a_key);
 		return it == a_map.end() ? a_default : it->second;
 	}
+
+	std::string IniPath()
+	{
+		{
+			std::ifstream f(kIniFile);
+			if (f.is_open()) {
+				return kIniFile;
+			}
+		}
+		{
+			std::ifstream f(kIniAlt);
+			if (f.is_open()) {
+				return kIniAlt;
+			}
+		}
+		return kIniFile;
+	}
 }
 
 namespace VE
@@ -110,10 +129,7 @@ namespace VE
 	void Settings::Load()
 	{
 		IniMap map;
-		std::ifstream f(kIniFile);
-		if (!f.is_open()) {
-			f.open(kIniAlt);
-		}
+		std::ifstream f(IniPath());
 		if (f.is_open()) {
 			Parse(f, map);
 		} else {
@@ -127,6 +143,9 @@ namespace VE
 		s.victoryDelay = GetFloat(map, "victorydelay", 1.2f);
 		s.enemySearchRadius = GetFloat(map, "enemysearchradius", 12000.0f);
 		s.minKills = GetInt(map, "minkills", 1);
+		s.includeFollowers = GetBool(map, "bincludefollowers", true);
+		s.killerVictoryShowcase = GetBool(map, "bkillervictoryshowcase", true);
+		s.menuLanguage = std::clamp(GetInt(map, "menulanguage", 0), 0, 2);
 		s.introDuration = GetFloat(map, "introduration", 20.0f);
 		s.autoDetectIntro = GetBool(map, "bautodetectintro", true);
 		s.introMin = GetFloat(map, "intromin", 3.0f);
@@ -145,6 +164,7 @@ namespace VE
 		s.useCorpseTarget = GetBool(map, "busecorpsetarget", false);
 		s.musicSound = GetStr(map, "musicsound", "VE_ShowcaseMusic");
 		s.musicFile = GetStr(map, "musicfile", "Data\\Sound\\SFX\\VictoryEncore\\showcase.wav");
+		s.musicTrack = GetStr(map, "musictrack", "");
 		s.musicDuration = GetFloat(map, "musicduration", 32.0f);
 		s.musicVolume = GetFloat(map, "musicvolume", 0.85f);
 		s.useCatalogDance = GetBool(map, "usecatalogdance", true);
@@ -160,17 +180,139 @@ namespace VE
 		s.introMax = std::max(s.introMin + 1.0f, s.introMax);
 		s.enemySearchRadius = std::max(500.0f, s.enemySearchRadius);
 		s.victoryDelay = std::max(0.1f, s.victoryDelay);
+		s.menuLanguage = std::clamp(s.menuLanguage, 0, 2);
 
 		g_settings = s;
 		spdlog::info("[VictoryEncore] settings loaded: encoreKey=0x{:X} autoIntro={} "
-		             "fallbackIntro={:.1f}s music={} file='{}' catalogDance={} "
-		             "danceToken={} bpm={:.0f} shake={:.2f} dolly={:.2f}",
+		             "fallbackIntro={:.1f}s music={} track='{}' file='{}' followers={} "
+		             "killerShowcase={} lang={} catalogDance={} danceToken={}",
 			s.encoreKey, s.autoDetectIntro, s.introDuration, s.musicSound,
-			s.musicFile, s.useCatalogDance, s.danceToken, s.bpm,
-			s.beatShakeStrength, s.dollyZoomStrength);
+			s.musicTrack, s.musicFile, s.includeFollowers, s.killerVictoryShowcase,
+			s.menuLanguage, s.useCatalogDance, s.danceToken);
+	}
+
+	void Settings::Save()
+	{
+		const auto path = IniPath();
+		std::ifstream in(path);
+		std::vector<std::string> lines;
+		std::string line;
+		while (std::getline(in, line)) {
+			if (!line.empty() && line.back() == '\r') {
+				line.pop_back();
+			}
+			lines.push_back(line);
+		}
+
+		const auto& s = g_settings;
+		const std::vector<std::pair<const char*, std::string>> values = {
+			{ "benabled", s.enabled ? "1" : "0" },
+			{ "encorekey", fmt::format("0x{:X}", s.encoreKey) },
+			{ "encorewindow", fmt::format("{:.2f}", s.encoreWindow) },
+			{ "victorydelay", fmt::format("{:.2f}", s.victoryDelay) },
+			{ "enemysearchradius", fmt::format("{:.1f}", s.enemySearchRadius) },
+			{ "minkills", std::to_string(s.minKills) },
+			{ "bincludefollowers", s.includeFollowers ? "1" : "0" },
+			{ "bkillervictoryshowcase", s.killerVictoryShowcase ? "1" : "0" },
+			{ "menulanguage", std::to_string(s.menuLanguage) },
+			{ "introduration", fmt::format("{:.2f}", s.introDuration) },
+			{ "bautodetectintro", s.autoDetectIntro ? "1" : "0" },
+			{ "intromin", fmt::format("{:.2f}", s.introMin) },
+			{ "intromax", fmt::format("{:.2f}", s.introMax) },
+			{ "bautobpm", s.autoBPM ? "1" : "0" },
+			{ "killsegmentduration", fmt::format("{:.2f}", s.killSegmentDuration) },
+			{ "bsegmenttransitions", s.segmentTransitions ? "1" : "0" },
+			{ "bpm", fmt::format("{:.1f}", s.bpm) },
+			{ "beatshakestrength", fmt::format("{:.2f}", s.beatShakeStrength) },
+			{ "dollyzoomstrength", fmt::format("{:.2f}", s.dollyZoomStrength) },
+			{ "cameraorbitspeed", fmt::format("{:.2f}", s.cameraOrbitSpeed) },
+			{ "stagelightr", fmt::format("{:.3f}", s.stageLightR) },
+			{ "stagelightg", fmt::format("{:.3f}", s.stageLightG) },
+			{ "stagelightb", fmt::format("{:.3f}", s.stageLightB) },
+			{ "stagelightintensity", fmt::format("{:.2f}", s.stageLightIntensity) },
+			{ "busecorpsetarget", s.useCorpseTarget ? "1" : "0" },
+			{ "musicsound", s.musicSound },
+			{ "musicfile", s.musicFile },
+			{ "musictrack", s.musicTrack },
+			{ "musicduration", fmt::format("{:.2f}", s.musicDuration) },
+			{ "musicvolume", fmt::format("{:.2f}", s.musicVolume) },
+			{ "usecatalogdance", s.useCatalogDance ? "1" : "0" },
+			{ "dancetoken", std::to_string(s.danceToken) },
+			{ "danceevent", s.danceEvent },
+		};
+
+		std::vector<bool> written(values.size(), false);
+		for (auto& line : lines) {
+			const auto trimmed = Trim(line);
+			if (trimmed.empty() || trimmed[0] == ';' || trimmed[0] == '#' || trimmed[0] == '[') {
+				continue;
+			}
+			const auto eq = trimmed.find('=');
+			if (eq == std::string::npos) {
+				continue;
+			}
+			const auto key = Lower(Trim(trimmed.substr(0, eq)));
+			for (std::size_t i = 0; i < values.size(); ++i) {
+				if (key == values[i].first) {
+					const auto indent = line.find_first_not_of(" \t");
+					line = (indent == std::string::npos ? std::string{} : line.substr(0, indent)) +
+					       values[i].first + " = " + values[i].second;
+					written[i] = true;
+					break;
+				}
+			}
+		}
+
+		// Append keys added by newer versions under the matching section.
+		std::string section;
+		for (std::size_t i = 0; i < values.size(); ++i) {
+			if (written[i]) {
+				continue;
+			}
+			std::string want;
+			const std::string k = values[i].first;
+			if (k == "encorekey" || k == "encorewindow" || k == "benabled") {
+				want = "General";
+			} else if (k == "victorydelay" || k == "enemysearchradius" || k == "minkills" ||
+			           k == "bincludefollowers" || k == "bkillervictoryshowcase") {
+				want = "Combat";
+			} else if (k == "introduration" || k == "killsegmentduration" || k == "bsegmenttransitions" ||
+			           k == "bpm" || k == "beatshakestrength" || k == "dollyzoomstrength" ||
+			           k == "cameraorbitspeed" || k == "stagelightr" || k == "stagelightg" ||
+			           k == "stagelightb" || k == "stagelightintensity" || k == "busecorpsetarget") {
+				want = "Showcase";
+			} else if (k == "musicsound" || k == "musicfile" || k == "musictrack" ||
+			           k == "bautodetectintro" || k == "intromin" || k == "intromax" ||
+			           k == "bautobpm" || k == "musicduration" || k == "musicvolume") {
+				want = "Music";
+			} else {
+				want = "Dance";
+			}
+			if (want != section) {
+				lines.push_back("");
+				lines.push_back("[" + want + "]");
+				section = want;
+			}
+			lines.push_back(std::string(values[i].first) + " = " + values[i].second);
+		}
+
+		std::ofstream out(path, std::ios::trunc);
+		if (!out.is_open()) {
+			spdlog::warn("[VictoryEncore] cannot save ini: {}", path);
+			return;
+		}
+		for (const auto& line : lines) {
+			out << line << '\n';
+		}
+		spdlog::info("[VictoryEncore] settings saved to {}", path);
 	}
 
 	const Settings& Settings::Get()
+	{
+		return g_settings;
+	}
+
+	Settings& Settings::Mutable()
 	{
 		return g_settings;
 	}

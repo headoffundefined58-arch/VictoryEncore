@@ -11,15 +11,19 @@
 namespace VE
 {
 	class AnimEventSink;
+	class DeathEventSink;
 
 	class Showcase
 	{
 	public:
 		static Showcase& Get();
 
-		void RecordKillmove(const char* a_event);
+		void RecordKillmove(const char* a_event, RE::Actor* a_performer);
+		[[nodiscard]] bool ShouldCaptureFrom(RE::Actor* a_actor) const;
 		void Initialize();
 		void Reset();
+		void OnSettingsChanged();
+		void StartKillerShowcase(RE::Actor* a_killer);
 		void OnFrame(float a_delta);
 		void OnCameraUpdate(float a_delta);
 
@@ -39,22 +43,32 @@ namespace VE
 			RE::NiMatrix3 rotate;
 		};
 
+		struct CapturedKillmove
+		{
+			std::string      event{};
+			RE::ActorHandle  performer{};
+		};
+
 		Phase                              phase{ Phase::kIdle };
 		float                              clock{ 0.0f };
 		float                              phaseTime{ 0.0f };
 		float                              montageTime{ 0.0f };
 		float                              musicTimer{ 0.0f };
+		float                              segmentDuration{ 2.2f };
 
 		bool                               wasInCombat{ false };
 		bool                               victoryArmed{ false };
 		float                              combatEndTimer{ 0.0f };
 		int                                killCount{ 0 };
 		std::vector<RE::ActorHandle>       roster{};
-		std::vector<std::string>           captured{};
+		std::vector<CapturedKillmove>      captured{};
 		RE::ActorHandle                    lastVictim{};
 
+		bool                               killerMode{ false };
+		RE::ActorHandle                    killerActor{};
+
 		std::unordered_set<std::string>    knownKillmoves{};
-		std::vector<std::string>           plan{};
+		std::vector<CapturedKillmove>      plan{};
 		std::size_t                        planIndex{ 0 };
 		float                              segmentTimer{ 0.0f };
 
@@ -65,9 +79,12 @@ namespace VE
 
 		RE::BSSoundHandle                  musicHandle{};
 		RE::TESGlobal*                     danceTokenGlobal{ nullptr };
+		RE::TESFaction*                    stagePerformerFaction{ nullptr };
+		RE::BGSKeyword*                    humanoidKeyword{ nullptr };
+		std::string                        currentMusicEdid{};
 		int                                activeDanceToken{ 0 };
 		int                                lastDanceToken{ 0 };
-		std::size_t                        danceCatalogCursor{ 0 };
+		std::vector<RE::ActorHandle>       stagePerformers{};
 
 		RE::TESImageSpaceModifier*         imodBlackout{ nullptr };
 		RE::TESImageSpaceModifier*         imodFadeUp{ nullptr };
@@ -79,10 +96,12 @@ namespace VE
 		bool                               cameraSaved{ false };
 		bool                               savedFirstPerson{ false };
 		float                              savedWorldFOV{ 80.0f };
+		RE::ActorHandle                    savedCameraTarget{};
 		bool                               bonesSaved{ false };
 		std::unordered_map<RE::NiAVObject*, SavedBone> savedBones{};
 
 		AnimEventSink*                     sink{ nullptr };
+		DeathEventSink*                    deathSink{ nullptr };
 
 		Showcase() = default;
 		Showcase(const Showcase&) = delete;
@@ -90,13 +109,18 @@ namespace VE
 
 		void LoadKillmoveTable();
 		void ResolveForms();
+		[[nodiscard]] bool IsHumanoid(RE::Actor* a_actor) const;
+		[[nodiscard]] std::vector<RE::ActorHandle> CollectFollowers(RE::PlayerCharacter* a_player) const;
 		void BeginEncounter(RE::PlayerCharacter* a_player);
 		void TrackDeaths(RE::PlayerCharacter* a_player);
+		void BuildMontagePlan(float a_introEnd);
 		void StartShowcase(RE::PlayerCharacter* a_player);
 		void StartBlackout();
 		void StartDance(RE::PlayerCharacter* a_player);
-		void TriggerCatalogDance(RE::PlayerCharacter* a_player, int a_token);
-		void ClearCatalogDance(RE::PlayerCharacter* a_player);
+		void TriggerCatalogDance(RE::Actor* a_actor, int a_token);
+		void ClearCatalogDance(RE::Actor* a_actor);
+		void AddStagePerformers(const std::vector<RE::ActorHandle>& a_actors);
+		void ClearStagePerformers();
 		void StartFadeOut();
 		void Abort();
 
@@ -105,7 +129,7 @@ namespace VE
 		void UpdateDance(float a_delta, RE::PlayerCharacter* a_player);
 		void ApplyProceduralDance(RE::PlayerCharacter* a_player);
 		void RestoreBones();
-		void SpawnStageLights(RE::PlayerCharacter* a_player);
+		void SpawnStageLights(RE::Actor* a_center);
 		void ClearStageLights();
 
 		bool PlayMusic(RE::BSSoundHandle& a_handle, const std::string& a_edid);

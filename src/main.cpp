@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "Hooks.h"
+#include "SMFMenu.h"
 #include "Settings.h"
 #include "Showcase.h"
 
@@ -33,6 +34,7 @@ namespace
 		case SKSE::MessagingInterface::kDataLoaded:
 			VE::Showcase::Get().Initialize();
 			VE::Hooks::Install();
+			VE::SMFMenu::Register();
 			break;
 		case SKSE::MessagingInterface::kNewGame:
 		case SKSE::MessagingInterface::kPostLoadGame:

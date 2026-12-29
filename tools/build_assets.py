@@ -11,6 +11,7 @@ import os
 import random
 import re
 import struct
+import sys
 import wave
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -113,8 +114,10 @@ def get_vanilla_templates():
         "NightingaleSubterfugeCastImod": None,
     }
     wanted_ligh = "MagicVoiceDismay03"
+    wanted_fact = "PlayerFollowerFaction"
     sndr = None
     ligh = None
+    fact = None
     # Direct record scan: Skyrim.esm contains compressed blocks that defeat a
     # purely sequential group walk; every target record is uncompressed.
     pos = 0
@@ -123,7 +126,7 @@ def get_vanilla_templates():
         if pos < 0:
             break
         rec = pos - 24
-        if rec >= 4 and data[rec:rec + 4] in (b"SNDR", b"IMAD", b"LIGH"):
+        if rec >= 4 and data[rec:rec + 4] in (b"SNDR", b"IMAD", b"LIGH", b"FACT"):
             sig = data[rec:rec + 4]
             size = u32(data, rec + 4)
             body = data[rec + 24:rec + 24 + size]
@@ -136,12 +139,15 @@ def get_vanilla_templates():
                 ligh = subs
             elif sig == b"IMAD" and edid in wanted_imad and wanted_imad[edid] is None:
                 wanted_imad[edid] = subs
-            if sndr is not None and ligh is not None and all(v is not None for v in wanted_imad.values()):
+            elif sig == b"FACT" and edid == wanted_fact and fact is None:
+                fact = subs
+            if (sndr is not None and ligh is not None and fact is not None and
+                    all(v is not None for v in wanted_imad.values())):
                 break
         pos += 4
-    if sndr is None or ligh is None or any(v is None for v in wanted_imad.values()):
-        raise RuntimeError("Failed to extract vanilla SNDR/IMAD/LIGH templates")
-    return sndr, wanted_imad, ligh
+    if sndr is None or ligh is None or fact is None or any(v is None for v in wanted_imad.values()):
+        raise RuntimeError("Failed to extract vanilla SNDR/IMAD/LIGH/FACT templates")
+    return sndr, wanted_imad, ligh, fact
 
 
 def edit_sub(subs, key, payload):
@@ -160,7 +166,25 @@ def keyframes(keys):
     return b"".join(struct.pack("<5f", *k) for k in keys)
 
 
-def build_esl(sndr_subs, imad_templates, ligh_subs):
+def sanitize_edid(stem):
+    return "".join(c if c.isalnum() else "_" for c in stem)
+
+
+def music_edid(name):
+    low = name.lower()
+    if low == "showcase.wav":
+        return "VE_ShowcaseMusic"
+    m = re.match(r"^track_([0-9]{1,3})\.wav$", low)
+    if m:
+        num = m.group(1)
+        if len(num) < 2:
+            num = "0" + num
+        return "VE_Music_" + num
+    stem = os.path.splitext(name)[0]
+    return "VE_Music_" + sanitize_edid(stem)
+
+
+def build_esl(sndr_subs, imad_templates, ligh_subs, fact_subs):
     records = []
 
     def sndr(fid, edid, rel_path):
@@ -169,7 +193,25 @@ def build_esl(sndr_subs, imad_templates, ligh_subs):
         body = b"".join(make_sub(k, v) for k, v in subs)
         return make_record(b"SNDR", fid, body)
 
-    records.append(sndr(0x000, "VE_ShowcaseMusic", "Data\\Sound\\SFX\\VictoryEncore\\showcase.wav"))
+    sound_records = []
+    sound_records.append(sndr(0x000, "VE_ShowcaseMusic", "Data\\Sound\\SFX\\VictoryEncore\\showcase.wav"))
+    used_edids = {"VE_ShowcaseMusic"}
+    existing = sorted(f for f in os.listdir(SOUND_DIR) if f.lower().endswith(".wav")) \
+        if os.path.isdir(SOUND_DIR) else []
+    # 16 ready-to-use slots: drop any WAV as track_01.wav .. track_16.wav,
+    # no ESL rebuild needed. Additional arbitrary names get their own SNDR
+    # when running build_assets.py --esl-only.
+    slots = [f"track_{i:02d}.wav" for i in range(1, 17)] + existing
+    for idx, name in enumerate(slots):
+        if len(sound_records) >= 33:
+            break
+        edid = music_edid(name)
+        if edid in used_edids:
+            continue
+        used_edids.add(edid)
+        rel = "Data\\Sound\\SFX\\VictoryEncore\\" + name
+        sound_records.append(sndr(0x100 + idx, edid, rel))
+    records.extend(sound_records)
 
     def imad(fid, edid, template, mutate):
         subs = list(template)
@@ -266,13 +308,23 @@ def build_esl(sndr_subs, imad_templates, ligh_subs):
     records.append(ligh(0x007, "VE_StageRim", (0.20, 0.75, 1.00), 700))
     records.append(ligh(0x008, "VE_StageFill", (1.00, 0.25, 0.70), 700))
 
+    # Dedicated faction marking active stage performers (player/followers/killer)
+    # so OAR's IsInFaction condition never leaks the dance to random NPCs.
+    fact_recs = []
+    fsubs = edit_sub(fact_subs, b"EDID", b"VE_StagePerformer\0")
+    fsubs = [(k, b"\0" * len(v) if k in (b"DATA", b"CRVA", b"VENV") else v)
+             for k, v in fsubs]
+    fact_recs.append(make_record(b"FACT", 0x80A, b"".join(make_sub(k, v) for k, v in fsubs)))
+
     groups = [
-        make_group(b"SNDR", records[:1]),
-        make_group(b"IMAD", records[1:5]),
-        make_group(b"LIGH", records[5:]),
+        make_group(b"SNDR", sound_records),
+        make_group(b"IMAD", records[len(sound_records):len(sound_records) + 4]),
+        make_group(b"LIGH", records[len(sound_records) + 4:]),
+        make_group(b"FACT", fact_recs),
     ]
+    total_records = len(records) + len(fact_recs)
     tes4_body = b"".join([
-        make_sub(b"HEDR", struct.pack("<fii", 1.71, len(records), 0x800)),
+        make_sub(b"HEDR", struct.pack("<fii", 1.71, total_records, 0x800)),
         make_sub(b"CNAM", "VictoryEncore - Combat Victory Dance".encode("utf-8") + b"\0"),
         make_sub(b"MAST", b"Skyrim.esm\0"),
         make_sub(b"DATA", b"\0" * 8),
@@ -282,7 +334,7 @@ def build_esl(sndr_subs, imad_templates, ligh_subs):
     path = os.path.join(DATA, "VictoryEncore.esl")
     with open(path, "wb") as f:
         f.write(out)
-    print(f"VictoryEncore.esl: {len(out)} bytes, {len(records)} records")
+    print(f"VictoryEncore.esl: {len(out)} bytes, {total_records} records, {len(sound_records)} SNDR")
 
 
 def synth_wav(path, duration, bpm, kind):
@@ -381,9 +433,13 @@ def synth_wav(path, duration, bpm, kind):
 
 
 def main():
+    esl_only = "--esl-only" in sys.argv
     events = extract_killmove_events()
-    sndr, imad, ligh = get_vanilla_templates()
-    build_esl(sndr, imad, ligh)
+    sndr, imad, ligh, fact = get_vanilla_templates()
+    build_esl(sndr, imad, ligh, fact)
+    if esl_only:
+        print("ESL-only mode: existing WAV files untouched")
+        return
     for old in ("intro.wav", "dance.wav"):
         p = os.path.join(SOUND_DIR, old)
         if os.path.exists(p):

@@ -26,6 +26,9 @@ set(SOURCES
     src/Settings.cpp
     src/DanceLibrary.cpp
     src/MusicAnalyzer.cpp
+    src/MusicCatalog.cpp
+    src/I18n.cpp
+    src/SMFMenu.cpp
     src/Showcase.cpp
     src/Hooks.cpp
 )

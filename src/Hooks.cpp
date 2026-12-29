@@ -2,6 +2,7 @@
 
 #include "Hooks.h"
 #include "Platform.h"
+#include "SMFMenu.h"
 #include "Showcase.h"
 
 namespace
@@ -27,6 +28,7 @@ namespace
 		}
 		g_lastDelta = a_delta;
 		if (a_this && a_this == RE::PlayerCharacter::GetSingleton()) {
+			SMFMenu::FlushIfDirty();
 			Showcase::Get().OnFrame(a_delta);
 		}
 	}

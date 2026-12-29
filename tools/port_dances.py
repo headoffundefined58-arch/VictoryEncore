@@ -141,6 +141,22 @@ def main():
                     "Value A": {"form": {"pluginName": "VictoryEncore.esl", "formID": "809"}},
                     "Comparison": "==",
                     "Value B": {"value": token},
+                },
+                {
+                    "condition": "OR",
+                    "requiredVersion": "1.0.0.0",
+                    "Conditions": [
+                        {
+                            "condition": "IsActorBase",
+                            "requiredVersion": "1.0.0.0",
+                            "Actor base": {"pluginName": "Skyrim.esm", "formID": "7"}
+                        },
+                        {
+                            "condition": "IsInFaction",
+                            "requiredVersion": "1.0.0.0",
+                            "Faction": {"pluginName": "VictoryEncore.esl", "formID": "80A"}
+                        }
+                    ]
                 }
             ],
         }
