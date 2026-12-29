@@ -64,6 +64,9 @@ namespace VE
 		int                                encoreCount{ 0 };
 
 		RE::BSSoundHandle                  musicHandle{};
+		RE::TESGlobal*                     danceTokenGlobal{ nullptr };
+		int                                activeDanceToken{ 0 };
+		std::size_t                        danceCatalogCursor{ 0 };
 
 		RE::TESImageSpaceModifier*         imodBlackout{ nullptr };
 		RE::TESImageSpaceModifier*         imodFadeUp{ nullptr };
@@ -91,6 +94,8 @@ namespace VE
 		void StartShowcase(RE::PlayerCharacter* a_player);
 		void StartBlackout();
 		void StartDance(RE::PlayerCharacter* a_player);
+		void TriggerCatalogDance(RE::PlayerCharacter* a_player, int a_token);
+		void ClearCatalogDance(RE::PlayerCharacter* a_player);
 		void StartFadeOut();
 		void Abort();
 

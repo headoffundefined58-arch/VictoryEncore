@@ -27,6 +27,8 @@ namespace VE
 		std::string musicSound{ "VE_ShowcaseMusic" };
 		float    musicDuration{ 32.0f };          // full single track length (s)
 		float    musicVolume{ 0.85f };
+		bool     useCatalogDance{ true };         // use ported OAR dance animations
+		int      danceToken{ 0 };                 // 0 = rotate through catalog
 		std::string danceEvent{};
 
 		static void Load();

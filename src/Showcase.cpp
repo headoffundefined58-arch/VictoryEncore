@@ -2,6 +2,7 @@
 
 #include "Showcase.h"
 #include "Platform.h"
+#include "DanceLibrary.h"
 
 #include <algorithm>
 #include <cmath>
@@ -32,6 +33,8 @@ namespace
 
 	constexpr std::size_t kMaxCaptured = 64;
 	constexpr float kBlackoutDuration = 0.55f;
+	constexpr const char* kDanceTokenGlobal = "VE_DanceToken";
+	constexpr const char* kFNISaaMtidle = "FNISaa_mtidle";
 
 	std::string Lower(std::string a_value)
 	{
@@ -154,22 +157,27 @@ namespace VE
 			imodFadeUp = RE::TESForm::LookupByID<RE::TESImageSpaceModifier>(kVanillaFadeUp);
 		}
 
+		danceTokenGlobal = RE::TESForm::LookupByEditorID<RE::TESGlobal>(kDanceTokenGlobal);
+
 		if (!sink) {
 			sink = new AnimEventSink();
 			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 				player->AddAnimationGraphEventSink(sink);
 			}
 		}
-		spdlog::info("[VictoryEncore] forms: blackout={} fadeUp={} stageDim={} killCut={} lights={}/{}/{}",
+		spdlog::info("[VictoryEncore] forms: blackout={} fadeUp={} stageDim={} killCut={} "
+		             "lights={}/{}/{} danceTokenGlobal={}",
 			imodBlackout != nullptr, imodFadeUp != nullptr, imodStageDim != nullptr,
 			imodKillCut != nullptr, stageLightBases[0] != nullptr,
-			stageLightBases[1] != nullptr, stageLightBases[2] != nullptr);
+			stageLightBases[1] != nullptr, stageLightBases[2] != nullptr,
+			danceTokenGlobal != nullptr);
 	}
 
 	void Showcase::Initialize()
 	{
 		Settings::Get().Load();
 		LoadKillmoveTable();
+		DanceLibrary::Get().Load();
 		ResolveForms();
 	}
 
@@ -187,6 +195,11 @@ namespace VE
 		encoreRequested = false;
 		encoreCount = 0;
 		hotkeyDownPrev = false;
+		activeDanceToken = 0;
+		danceCatalogCursor = 0;
+		if (danceTokenGlobal) {
+			danceTokenGlobal->value = 0.0f;
+		}
 	}
 
 	bool Showcase::IsKillmoveEvent(const char* a_event) const
@@ -439,12 +452,56 @@ namespace VE
 		lastEncoreKeyTime = -100.0f;
 		hotkeyDownPrev = Platform::IsKeyDown(cfg.encoreKey);
 
-		a_player->NotifyAnimationGraph(RE::BSFixedString("IdleStop"));
-		if (!cfg.danceEvent.empty()) {
+		const auto& lib = DanceLibrary::Get();
+		if (cfg.useCatalogDance && !lib.Entries().empty()) {
+			const DanceEntry* entry = cfg.danceToken > 0
+				? lib.ByToken(cfg.danceToken)
+				: lib.PickSequential(danceCatalogCursor);
+			if (entry) {
+				activeDanceToken = entry->token;
+				if (danceTokenGlobal) {
+					danceTokenGlobal->value = static_cast<float>(entry->token);
+				}
+				TriggerCatalogDance(a_player, entry->token);
+				spdlog::info("[VictoryEncore] catalog dance: token={} '{}' ({:.1f}s, {})",
+					entry->token, entry->title, entry->duration, entry->submod);
+			}
+		} else if (!cfg.danceEvent.empty()) {
 			a_player->NotifyAnimationGraph(RE::BSFixedString(cfg.danceEvent.c_str()));
 		}
 		spdlog::info("[VictoryEncore] STAGE LIGHTS UP -> DANCE (key=0x{:X}, music t={:.1f}s/{:.1f}s, no cut)",
 			cfg.encoreKey, musicTimer, cfg.musicDuration);
+	}
+
+	void Showcase::TriggerCatalogDance(RE::PlayerCharacter* a_player, int a_token)
+	{
+		if (!a_player) {
+			return;
+		}
+		// OAR submods are gated by GLOB VE_DanceToken == token. Force the
+		// FNISaa_mtidle graph variable so behavior selects the mt_idle clip,
+		// where OAR swaps in the ported HKX.
+		if (auto* holder = static_cast<RE::IAnimationGraphManagerHolder*>(a_player)) {
+			holder->SetGraphVariableInt(RE::BSFixedString(kFNISaaMtidle), 1);
+			holder->SetGraphVariableInt(RE::BSFixedString("FNISaa_mtidle_crc"), 0);
+			holder->SetGraphVariableInt(RE::BSFixedString("FNISaa_crc"), 0);
+		}
+		a_player->NotifyAnimationGraph(RE::BSFixedString("IdleStop"));
+		a_player->NotifyAnimationGraph(RE::BSFixedString(kFNISaaMtidle));
+		spdlog::debug("[VictoryEncore] trigger catalog dance token={}", a_token);
+	}
+
+	void Showcase::ClearCatalogDance(RE::PlayerCharacter* a_player)
+	{
+		activeDanceToken = 0;
+		if (danceTokenGlobal) {
+			danceTokenGlobal->value = 0.0f;
+		}
+		if (a_player) {
+			if (auto* holder = static_cast<RE::IAnimationGraphManagerHolder*>(a_player)) {
+				holder->SetGraphVariableInt(RE::BSFixedString(kFNISaaMtidle), 0);
+			}
+		}
 	}
 
 	void Showcase::StartFadeOut()
@@ -454,6 +511,7 @@ namespace VE
 		StopMusic(musicHandle);
 		ClearStageLights();
 		RestoreBones();
+		ClearCatalogDance(RE::PlayerCharacter::GetSingleton());
 		if (imodStageDim) {
 			RE::ImageSpaceModifierInstanceForm::Stop(imodStageDim);
 		}
@@ -472,6 +530,7 @@ namespace VE
 		StopMusic(musicHandle);
 		ClearStageLights();
 		RestoreBones();
+		ClearCatalogDance(RE::PlayerCharacter::GetSingleton());
 		if (imodBlackout) {
 			RE::ImageSpaceModifierInstanceForm::Stop(imodBlackout);
 		}
@@ -556,8 +615,8 @@ namespace VE
 	void Showcase::ApplyProceduralDance(RE::PlayerCharacter* a_player)
 	{
 		const auto& cfg = Settings::Get();
-		if (!cfg.danceEvent.empty()) {
-			return; // external behavior event drives the dance instead
+		if (activeDanceToken != 0 || !cfg.danceEvent.empty()) {
+			return; // ported OAR dance or external behavior event drives the dance
 		}
 		auto* node3d = a_player ? a_player->Get3D(false) : nullptr;
 		if (!node3d) {

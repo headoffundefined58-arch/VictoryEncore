@@ -142,6 +142,8 @@ namespace VE
 		s.musicSound = GetStr(map, "musicsound", "VE_ShowcaseMusic");
 		s.musicDuration = GetFloat(map, "musicduration", 32.0f);
 		s.musicVolume = GetFloat(map, "musicvolume", 0.85f);
+		s.useCatalogDance = GetBool(map, "usecatalogdance", true);
+		s.danceToken = GetInt(map, "dancetoken", 0);
 		s.danceEvent = GetStr(map, "danceevent", "");
 
 		s.killSegmentDuration = std::max(0.4f, s.killSegmentDuration);
@@ -154,9 +156,11 @@ namespace VE
 
 		g_settings = s;
 		spdlog::info("[VictoryEncore] settings loaded: encoreKey=0x{:X} intro={:.1f}s "
-		             "music={} ({:.1f}s) bpm={:.0f} shake={:.2f} dolly={:.2f}",
+		             "music={} ({:.1f}s) catalogDance={} danceToken={} bpm={:.0f} "
+		             "shake={:.2f} dolly={:.2f}",
 			s.encoreKey, s.introDuration, s.musicSound, s.musicDuration,
-			s.bpm, s.beatShakeStrength, s.dollyZoomStrength);
+			s.useCatalogDance, s.danceToken, s.bpm,
+			s.beatShakeStrength, s.dollyZoomStrength);
 	}
 
 	const Settings& Settings::Get()
