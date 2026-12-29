@@ -1,16 +1,10 @@
 {
-  "Language: translations are community files in SKSE/Plugins/VictoryEncore/Translations/. Skyrim's language loads its matching file automatically; otherwise English is shown.": "",
   "Skyrim's Language": "",
   "Enable Player Victory Showcase": "",
   "Enable Follower Victory Showcase": "",
   "Enable NPC Victory Showcase": "",
-  "Dance With Followers": "",
-  "Dance Partners": "",
+  "Add Dance Partners": "",
   "No followers in your party": "",
-  "Background Music": "",
-  "Song Wheel (off by default)": "",
-  "Hold Space to open the music wheel, choose the dance BGM with the mouse.": "",
-  "Dance Preview": "",
-  "Preview Dance": "",
+  "Dance List": "",
   "Stop Preview": ""
 }

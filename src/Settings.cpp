@@ -156,7 +156,6 @@ namespace VE
 		}
 
 		Settings s{};
-		// Migrate legacy menuLanguage = 0/1/2 to Cinemacam-style translation names.
 		const std::string langRaw = GetStr(map, "menulanguage", "");
 		if (langRaw == "0") {
 			s.menuLanguage.clear();
@@ -171,9 +170,7 @@ namespace VE
 		s.playerVictory = GetBool(map, "bplayervictory", GetBool(map, "benabled", true));
 		s.followerVictory = GetBool(map, "bfollowervictory", true);
 		s.npcVictory = GetBool(map, "bnpcvictory", GetBool(map, "bkillervictoryshowcase", true));
-		s.danceWithFollowers = GetBool(map, "bdancewithfollowers", GetBool(map, "bincludefollowers", true));
-		s.songWheel = GetBool(map, "bsongwheel", false);
-		s.musicTrack = GetStr(map, "musictrack", "");
+		s.addPartners = GetBool(map, "baddpartners", GetBool(map, "bdancewithfollowers", true));
 		s.dancePartners = SplitList(GetStr(map, "dancepartners", ""));
 
 		s.encoreKey = GetInt(map, "encorekey", 0x79);
@@ -181,11 +178,6 @@ namespace VE
 		s.victoryDelay = GetFloat(map, "victorydelay", 1.2f);
 		s.enemySearchRadius = GetFloat(map, "enemysearchradius", 12000.0f);
 		s.minKills = GetInt(map, "minkills", 1);
-		s.introDuration = GetFloat(map, "introduration", 20.0f);
-		s.autoDetectIntro = GetBool(map, "bautodetectintro", true);
-		s.introMin = GetFloat(map, "intromin", 3.0f);
-		s.introMax = GetFloat(map, "intromax", 60.0f);
-		s.autoBPM = GetBool(map, "bautobpm", true);
 		s.killSegmentDuration = GetFloat(map, "killsegmentduration", 2.2f);
 		s.segmentTransitions = GetBool(map, "bsegmenttransitions", true);
 		s.bpm = GetFloat(map, "bpm", 120.0f);
@@ -199,7 +191,6 @@ namespace VE
 		s.useCorpseTarget = GetBool(map, "busecorpsetarget", false);
 		s.musicSound = GetStr(map, "musicsound", "VE_ShowcaseMusic");
 		s.musicFile = GetStr(map, "musicfile", "Data\\Sound\\SFX\\VictoryEncore\\showcase.wav");
-		s.musicDuration = GetFloat(map, "musicduration", 32.0f);
 		s.musicVolume = GetFloat(map, "musicvolume", 0.85f);
 		s.useCatalogDance = GetBool(map, "busecatalogdance",
 			GetBool(map, "usecatalogdance", true));
@@ -209,19 +200,14 @@ namespace VE
 		s.killSegmentDuration = std::max(0.4f, s.killSegmentDuration);
 		s.bpm = std::max(30.0f, s.bpm);
 		s.musicVolume = std::clamp(s.musicVolume, 0.0f, 1.0f);
-		s.introDuration = std::max(1.0f, s.introDuration);
-		s.musicDuration = std::max(s.introDuration + 1.0f, s.musicDuration);
-		s.introMin = std::clamp(s.introMin, 0.0f, 30.0f);
-		s.introMax = std::max(s.introMin + 1.0f, s.introMax);
 		s.enemySearchRadius = std::max(500.0f, s.enemySearchRadius);
 		s.victoryDelay = std::max(0.1f, s.victoryDelay);
 
 		g_settings = s;
 		spdlog::info("[VictoryEncore] settings loaded: player={} follower={} npc={} "
-		             "danceWithFollowers={} partners={} wheel={} lang='{}' track='{}'",
+		             "addPartners={} partners={} lang='{}'",
 			s.playerVictory, s.followerVictory, s.npcVictory,
-			s.danceWithFollowers, s.dancePartners.size(), s.songWheel,
-			s.menuLanguage, s.musicTrack);
+			s.addPartners, s.dancePartners.size(), s.menuLanguage);
 	}
 
 	void Settings::Save()
@@ -247,21 +233,14 @@ namespace VE
 			{ "bplayervictory", s.playerVictory ? "1" : "0" },
 			{ "bfollowervictory", s.followerVictory ? "1" : "0" },
 			{ "bnpcvictory", s.npcVictory ? "1" : "0" },
-			{ "bdancewithfollowers", s.danceWithFollowers ? "1" : "0" },
+			{ "baddpartners", s.addPartners ? "1" : "0" },
 			{ "dancepartners", partners },
-			{ "bsongwheel", s.songWheel ? "1" : "0" },
 			{ "menulanguage", s.menuLanguage },
-			{ "musictrack", s.musicTrack },
 			{ "encorekey", fmt::format("0x{:X}", s.encoreKey) },
 			{ "encorewindow", fmt::format("{:.2f}", s.encoreWindow) },
 			{ "victorydelay", fmt::format("{:.2f}", s.victoryDelay) },
 			{ "enemysearchradius", fmt::format("{:.1f}", s.enemySearchRadius) },
 			{ "minkills", std::to_string(s.minKills) },
-			{ "introduration", fmt::format("{:.2f}", s.introDuration) },
-			{ "bautodetectintro", s.autoDetectIntro ? "1" : "0" },
-			{ "intromin", fmt::format("{:.2f}", s.introMin) },
-			{ "intromax", fmt::format("{:.2f}", s.introMax) },
-			{ "bautobpm", s.autoBPM ? "1" : "0" },
 			{ "killsegmentduration", fmt::format("{:.2f}", s.killSegmentDuration) },
 			{ "bsegmenttransitions", s.segmentTransitions ? "1" : "0" },
 			{ "bpm", fmt::format("{:.1f}", s.bpm) },
@@ -275,7 +254,6 @@ namespace VE
 			{ "busecorpsetarget", s.useCorpseTarget ? "1" : "0" },
 			{ "musicsound", s.musicSound },
 			{ "musicfile", s.musicFile },
-			{ "musicduration", fmt::format("{:.2f}", s.musicDuration) },
 			{ "musicvolume", fmt::format("{:.2f}", s.musicVolume) },
 			{ "usecatalogdance", s.useCatalogDance ? "1" : "0" },
 			{ "dancetoken", std::to_string(s.danceToken) },
@@ -304,7 +282,6 @@ namespace VE
 			}
 		}
 
-		// Append keys added by newer versions under the matching section.
 		std::string section;
 		for (std::size_t i = 0; i < values.size(); ++i) {
 			if (written[i]) {
@@ -313,20 +290,17 @@ namespace VE
 			const std::string k = values[i].first;
 			std::string want;
 			if (k == "bplayervictory" || k == "bfollowervictory" || k == "bnpcvictory" ||
-			    k == "bdancewithfollowers" || k == "dancepartners" || k == "bsongwheel" ||
-			    k == "menulanguage" || k == "encorekey" || k == "encorewindow") {
+			    k == "baddpartners" || k == "dancepartners" || k == "menulanguage" ||
+			    k == "encorekey" || k == "encorewindow") {
 				want = "General";
 			} else if (k == "victorydelay" || k == "enemysearchradius" || k == "minkills") {
 				want = "Combat";
-			} else if (k == "introduration" || k == "killsegmentduration" ||
-			           k == "bsegmenttransitions" || k == "bpm" || k == "beatshakestrength" ||
-			           k == "dollyzoomstrength" || k == "cameraorbitspeed" ||
-			           k == "stagelightr" || k == "stagelightg" || k == "stagelightb" ||
-			           k == "stagelightintensity" || k == "busecorpsetarget") {
+			} else if (k == "killsegmentduration" || k == "bsegmenttransitions" ||
+			           k == "bpm" || k == "beatshakestrength" || k == "dollyzoomstrength" ||
+			           k == "cameraorbitspeed" || k == "stagelightr" || k == "stagelightg" ||
+			           k == "stagelightb" || k == "stagelightintensity" || k == "busecorpsetarget") {
 				want = "Showcase";
-			} else if (k == "musicsound" || k == "musicfile" || k == "musictrack" ||
-			           k == "bautodetectintro" || k == "intromin" || k == "intromax" ||
-			           k == "bautobpm" || k == "musicduration" || k == "musicvolume") {
+			} else if (k == "musicsound" || k == "musicfile" || k == "musicvolume") {
 				want = "Music";
 			} else {
 				want = "Dance";

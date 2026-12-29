@@ -23,19 +23,13 @@
 namespace
 {
 	constexpr const char* kEnglish[static_cast<int>(VE::I18n::Str::Count)] = {
-		"Language: translations are community files in SKSE/Plugins/VictoryEncore/Translations/. Skyrim's language loads its matching file automatically; otherwise English is shown.",
 		"Skyrim's Language",
 		"Enable Player Victory Showcase",
 		"Enable Follower Victory Showcase",
 		"Enable NPC Victory Showcase",
-		"Dance With Followers",
-		"Dance Partners",
+		"Add Dance Partners",
 		"No followers in your party",
-		"Background Music",
-		"Song Wheel (off by default)",
-		"Hold Space to open the music wheel, choose the dance BGM with the mouse.",
-		"Dance Preview",
-		"Preview Dance",
+		"Dance List",
 		"Stop Preview",
 	};
 
@@ -165,7 +159,6 @@ namespace VE::I18n
 		});
 		g_languages.push_back("English");
 
-		// Active language: empty setting => follow Skyrim's language setting.
 		const std::string& want = Settings::Get().menuLanguage;
 		g_active = want.empty() ? g_skyrimLanguage : want;
 		spdlog::info("[VictoryEncore] translations: {} file(s), skyrim='{}', active='{}'",
@@ -198,7 +191,6 @@ namespace VE::I18n
 				return it->second.c_str();
 			}
 		}
-		// Case-insensitive fallback (e.g. "english" vs "English", "chinese" vs "CHINESE").
 		for (const auto& [name, table] : g_tables) {
 			if (Lower(name) != Lower(g_active)) continue;
 			if (const auto it = table.find(english); it != table.end() && !it->second.empty()) {

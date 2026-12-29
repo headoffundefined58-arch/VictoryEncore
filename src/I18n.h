@@ -9,19 +9,13 @@ namespace VE
 	{
 		enum class Str : int
 		{
-			LanguageHint,
 			SkyrimLanguage,
 			PlayerVictory,
 			FollowerVictory,
 			NpcVictory,
-			DanceWithFollowers,
-			DancePartners,
+			AddPartners,
 			NoFollowers,
-			MusicList,
-			SongWheel,
-			SongWheelHint,
-			DancePreview,
-			PreviewDance,
+			DanceList,
 			StopPreview,
 			Count
 		};

@@ -106,9 +106,8 @@ jobs:
           if ($pdb) { Copy-Item $pdb.FullName "dist/SKSE/Plugins/" }
           Copy-Item "config/VictoryEncore.ini" "dist/SKSE/Plugins/"
           Copy-Item "data/VictoryEncore.esl" "dist/"
-          New-Item -ItemType Directory -Force -Path "dist/Sound/SFX/VictoryEncore" | Out-Null
           New-Item -ItemType Directory -Force -Path "dist/SKSE/Plugins/VictoryEncore" | Out-Null
-          Copy-Item "data/Sound/SFX/VictoryEncore/*.wav" "dist/Sound/SFX/VictoryEncore/"
+          # Never bundle WAVs: user music in Sound/SFX/VictoryEncore is authoritative.
           Copy-Item "data/SKSE/Plugins/VictoryEncore/killmoves.txt" "dist/SKSE/Plugins/VictoryEncore/"
           if (Test-Path "data/SKSE/Plugins/VictoryEncore/dances.txt") {
             Copy-Item "data/SKSE/Plugins/VictoryEncore/dances.txt" "dist/SKSE/Plugins/VictoryEncore/"

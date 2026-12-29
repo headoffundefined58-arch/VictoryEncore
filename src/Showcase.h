@@ -29,6 +29,7 @@ namespace VE
 		void PreviewDance(int a_token);
 		void StopPreview();
 		[[nodiscard]] bool IsPreviewing() const noexcept { return previewMode; }
+		[[nodiscard]] int PreviewToken() const noexcept { return previewToken; }
 		void OnFrame(float a_delta);
 		void OnCameraUpdate(float a_delta);
 
@@ -77,6 +78,8 @@ namespace VE
 		bool                                 npcMode{ false };
 		RE::NiPointer<RE::Actor>             winner{};
 		std::vector<RE::NiPointer<RE::Actor>> stagePerformers{};
+		float                                danceReapplyTimer{ 0.0f };
+		int                                  danceReapplyLeft{ 0 };
 
 		std::unordered_set<std::string>      knownKillmoves{};
 		std::vector<CapturedAction>          plan{};
@@ -94,14 +97,12 @@ namespace VE
 		RE::BSSoundHandle                    musicHandle{};
 		RE::TESGlobal*                       danceTokenGlobal{ nullptr };
 		RE::TESFaction*                      stagePerformerFaction{ nullptr };
+		RE::TESFaction*                      currentFollowerFaction{ nullptr };
 		RE::BGSKeyword*                      humanoidKeyword{ nullptr };
 		std::string                          currentMusicEdid{};
 		int                                  activeDanceToken{ 0 };
 		int                                  lastDanceToken{ 0 };
 
-		RE::TESImageSpaceModifier*           imodFadeUp{ nullptr };
-		RE::TESImageSpaceModifier*           imodStageDim{ nullptr };
-		RE::TESImageSpaceModifier*           imodKillCut{ nullptr };
 		std::array<RE::TESObjectLIGH*, 3>    stageLightBases{ nullptr, nullptr, nullptr };
 		std::vector<RE::ObjectRefHandle>     stageLights{};
 

@@ -4,7 +4,7 @@ namespace VE
 {
 	namespace SMFMenu
 	{
-		// Registers the SMF 3.x settings page and the optional song-wheel HUD.
+		// Registers the SMF 3.x settings page.
 		// Safe to call when SMF is absent.
 		bool Register();
 

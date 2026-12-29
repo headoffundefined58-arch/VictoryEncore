@@ -1,7 +1,6 @@
 #include "PCH.h"
 
 #include "MusicAnalyzer.h"
-#include "Settings.h"
 
 #include <algorithm>
 #include <cmath>
@@ -58,7 +57,7 @@ namespace
 				a_sampleRate = U32(h + 12);
 				bits = U16(h + 22);
 				if (format == 0xFFFE && size >= 40) {
-					format = U16(h + 8 + 24);  // WAVE_FORMAT_EXTENSIBLE SubFormat
+					format = U16(h + 8 + 24);
 				}
 			} else if (id == "data") {
 				dataOff = body;
@@ -146,19 +145,16 @@ namespace
 		return (a_pref[a_e] - a_pref[a_b]) / static_cast<double>(std::max<std::size_t>(1, a_e - a_b));
 	}
 
-	// Normalized integer-lag autocorrelation of the onset envelope.
-	// Integer lags avoid the fractional-grid bias of float-period sampling
-	// (e.g. 0.05s hop -> exact lag 10 for 120 BPM).
-	float EstimateBPM(const std::vector<float>& a_onsets, float a_hop, float a_fallback, float& a_phase)
+	float EstimateBPM(const std::vector<float>& a_onsets, float a_hop, float& a_phase)
 	{
 		a_phase = 0.0f;
 		if (a_onsets.size() < 60) {
-			return a_fallback;
+			return 120.0f;
 		}
 		const auto pref = Prefix(a_onsets);
 		const double mean = Avg(pref, 0, a_onsets.size());
 		if (mean <= 1e-8) {
-			return a_fallback;
+			return 120.0f;
 		}
 		std::vector<double> centered(a_onsets.size());
 		double var = 0.0;
@@ -168,7 +164,7 @@ namespace
 		}
 		var /= static_cast<double>(a_onsets.size());
 		if (var <= 1e-12) {
-			return a_fallback;
+			return 120.0f;
 		}
 
 		const int minLag = std::max(2, static_cast<int>(60.0f / (180.0f * a_hop)));
@@ -195,12 +191,11 @@ namespace
 			}
 		}
 		if (bestLag == 0 || bestNorm < 0.12) {
-			return a_fallback;
+			return 120.0f;
 		}
 		const float bestBPM = 60.0f / (static_cast<float>(bestLag) * a_hop);
 		const float bestPeriod = static_cast<float>(bestLag) * a_hop;
 
-		// Beat phase: onset-weighted circular mean modulo one beat.
 		double sx = 0.0;
 		double sy = 0.0;
 		for (std::size_t i = 0; i < a_onsets.size(); ++i) {
@@ -225,32 +220,18 @@ namespace VE
 		return instance;
 	}
 
-	void MusicAnalyzer::Analyze(const std::string& a_path, const Settings& a_cfg, const std::string& a_edid)
+	void MusicAnalyzer::Analyze(const std::string& a_path, const std::string& a_edid)
 	{
 		cue = MusicCue{};
 		cue.file = a_path;
-		cue.edid = a_edid.empty() ? a_cfg.musicSound : a_edid;
-		cue.introEnd = a_cfg.introDuration;
-		cue.duration = a_cfg.musicDuration;
-		cue.bpm = a_cfg.bpm;
-
-		if (!a_cfg.autoDetectIntro) {
-			spdlog::info("[VictoryEncore] intro auto-detect disabled, using intro={:.2f}s duration={:.2f}s",
-				cue.introEnd, cue.duration);
-			return;
-		}
-		if (a_path.empty()) {
-			spdlog::warn("[VictoryEncore] no MusicFile configured, using fallback intro={:.2f}s", cue.introEnd);
-			return;
-		}
+		cue.edid = a_edid;
 
 		std::ifstream f(a_path, std::ios::binary);
 		if (!f.is_open()) {
 			f.open("..\\" + a_path, std::ios::binary);
 		}
 		if (!f.is_open()) {
-			spdlog::warn("[VictoryEncore] cannot open music file '{}', using fallback intro={:.2f}s",
-				a_path, cue.introEnd);
+			spdlog::error("[VictoryEncore] music file not readable: '{}'", a_path);
 			return;
 		}
 		const std::istreambuf_iterator<char> begin(f);
@@ -260,15 +241,17 @@ namespace VE
 		std::uint32_t sampleRate = 0;
 		const auto mono = DecodeWav(data, sampleRate);
 		if (mono.empty() || sampleRate == 0) {
-			spdlog::warn("[VictoryEncore] music file '{}' is not readable PCM WAV; "
-			             "using configured intro={:.2f}s / duration={:.2f}s",
-				a_path, cue.introEnd, cue.duration);
+			spdlog::error("[VictoryEncore] not a supported PCM WAV: '{}'", a_path);
 			return;
 		}
 
 		constexpr float kHop = 0.05f;
 		const std::size_t hopSamples = std::max<std::size_t>(1, static_cast<std::size_t>(sampleRate * kHop));
 		const float duration = static_cast<float>(mono.size()) / static_cast<float>(sampleRate);
+		if (duration < 4.0f) {
+			spdlog::warn("[VictoryEncore] music too short for intro detection: '{}' ({:.2f}s)", a_path, duration);
+			return;
+		}
 
 		std::vector<float> rms;
 		std::vector<float> hf;
@@ -279,21 +262,22 @@ namespace VE
 			double sumSq = 0.0;
 			double sumDiff = 0.0;
 			for (std::size_t j = 0; j < n; ++j) {
-				sumSq += static_cast<double>(mono[i + j]) * mono[i + j];
+				const float v = mono[i + j];
+				sumSq += static_cast<double>(v) * v;
 				const float prev = i + j > 0 ? mono[i + j - 1] : 0.0f;
-				const float d = mono[i + j] - prev;  // high-pass proxy for brightness
+				const float d = v - prev;
 				sumDiff += static_cast<double>(d) * d;
 			}
 			rms.push_back(static_cast<float>(std::sqrt(sumSq / n)));
 			hf.push_back(static_cast<float>(std::sqrt(sumDiff / n)));
 		}
-		const auto energy = MovingAverage(rms, 5);   // +/- 0.25 s
+		const auto energy = MovingAverage(rms, 5);   // +/- 0.25 s smoothing
 		const auto bright = MovingAverage(hf, 5);
 		std::vector<float> flux(rms.size(), 0.0f);
 		for (std::size_t i = 1; i < rms.size(); ++i) {
 			flux[i] = std::max(0.0f, rms[i] - rms[i - 1]);
 		}
-		const auto onsets = MovingAverage(flux, 2);  // +/- 0.10 s
+		const auto onsets = MovingAverage(flux, 2);
 
 		const auto prefE = Prefix(energy);
 		const auto prefO = Prefix(onsets);
@@ -301,12 +285,18 @@ namespace VE
 		const double peakE = *std::max_element(energy.begin(), energy.end());
 		const double peakO = *std::max_element(onsets.begin(), onsets.end());
 		const double peakH = *std::max_element(bright.begin(), bright.end());
+		if (peakE <= 1e-6 || peakO <= 1e-6) {
+			spdlog::warn("[VictoryEncore] silent or featureless WAV: '{}'", a_path);
+			return;
+		}
 
-		const std::size_t pre = std::max<std::size_t>(1, static_cast<std::size_t>(0.9f / kHop));
-		const std::size_t post = std::max<std::size_t>(1, static_cast<std::size_t>(1.6f / kHop));
-		const std::size_t lo = std::max(pre, static_cast<std::size_t>(std::max(0.0f, a_cfg.introMin) / kHop));
-		const std::size_t hi = std::min(energy.size() > post ? energy.size() - post : 0,
-			static_cast<std::size_t>(std::min(a_cfg.introMax, duration * 0.75f) / kHop));
+		// Analysis windows only (not a configured intro length): compare ~0.8s before
+		// vs ~1.4s after each candidate point to score a sustained transition.
+		const std::size_t pre = std::max<std::size_t>(1, static_cast<std::size_t>(0.8f / kHop));
+		const std::size_t post = std::max<std::size_t>(1, static_cast<std::size_t>(1.4f / kHop));
+		// Search the whole song; only leave room for the comparison windows.
+		const std::size_t lo = pre + 4;
+		const std::size_t hi = energy.size() > post + 4 ? energy.size() - post - 4 : lo;
 
 		auto scoreAt = [&](std::size_t i) -> double {
 			const double ePre = Avg(prefE, i - pre, i);
@@ -318,92 +308,82 @@ namespace VE
 			const double eJump = std::max(0.0, (ePost - ePre) / (ePre + 0.02 * peakE));
 			const double oJump = std::max(0.0, (oPost - oPre) / (oPre + 0.05 * peakO));
 			const double hJump = std::max(0.0, (hPost - hPre) / (hPre + 0.04 * peakH));
-			return 0.50 * eJump * std::sqrt(std::max(0.0, ePost / peakE)) +
+			return 0.55 * eJump * std::sqrt(std::max(0.0, ePost / peakE)) +
 			       0.30 * oJump * std::sqrt(std::max(0.0, oPost / peakO)) +
-			       0.20 * hJump * std::sqrt(std::max(0.0, hPost / peakH));
+			       0.15 * hJump * std::sqrt(std::max(0.0, hPost / peakH));
 		};
 
-		if (hi > lo && peakE > 1e-6 && peakO > 1e-6) {
-			std::vector<double> score(hi - lo, 0.0);
-			for (std::size_t i = lo; i < hi; ++i) {
-				score[i - lo] = scoreAt(i);
-			}
-			const double best = *std::max_element(score.begin(), score.end());
-			std::size_t bestIdx = lo;
-			for (std::size_t j = 0; j < score.size(); ++j) {
-				if (score[j] >= best * 0.995) {
-					bestIdx = lo + j;
-					break;
-				}
-			}
+		if (hi <= lo) {
+			spdlog::warn("[VictoryEncore] WAV too short for transition scoring: '{}'", a_path);
+			return;
+		}
 
-			float phase = 0.0f;
-			const float bpm = EstimateBPM(onsets, kHop, a_cfg.bpm, phase);
-			const float beatSec = 60.0f / bpm;
-			float found = static_cast<float>(bestIdx) * kHop;
-			bool aligned = false;
-
-			// Snap to the nearest beat / bar boundary when the beat grid is
-			// reliable. Bar boundaries get a bonus (the typical drop point).
-			if (best > 1e-6 && duration > beatSec * 4.0f) {
-				const float barSec = beatSec * 4.0f;
-				float bestGrid = found;
-				double bestGridScore = -1.0;
-				for (float grid = phase; grid < duration - 2.0f; grid += beatSec * 0.5f) {
-					if (grid < a_cfg.introMin || grid > std::min(a_cfg.introMax, duration * 0.75f)) {
-						continue;
-					}
-					if (std::fabs(grid - found) > 0.12f) {
-						continue;
-					}
-					const auto idx = static_cast<std::size_t>(grid / kHop);
-					if (idx < pre || idx + post >= energy.size()) {
-						continue;
-					}
-					const double barDist = std::fabs(std::fmod(grid + barSec * 0.5f, barSec) - barSec * 0.5f);
-					const double bonus = barDist < 0.12f ? 1.20 : (barDist < beatSec * 0.12f ? 1.05 : 1.0);
-					const double s = scoreAt(idx) * bonus;
-					if (s > bestGridScore) {
-						bestGridScore = s;
-						bestGrid = grid;
-					}
-				}
-				if (bestGridScore >= best * 0.75) {
-					found = bestGrid;
-					aligned = true;
-				}
-			}
-
-			const auto idx = static_cast<std::size_t>(found / kHop);
-			const double ePre = idx >= pre ? Avg(prefE, idx - pre, idx) : 0.0;
-			const double ePost = idx + post <= energy.size() ? Avg(prefE, idx, idx + post) : 0.0;
-			const double oPre = idx >= pre ? Avg(prefO, idx - pre, idx) : 0.0;
-			const double oPost = idx + post <= onsets.size() ? Avg(prefO, idx, idx + post) : 0.0;
-			// Accept only a real sustained step up in loudness or onset density.
-			const bool sustained = (ePost >= ePre * 1.15 || oPost >= oPre * 1.35) &&
-			                       ePost >= 0.20 * peakE;
-			const float confidence = static_cast<float>(std::clamp(best / 1.5, 0.0, 1.0));
-			if (sustained && confidence >= 0.18f) {
-				cue.introEnd = std::clamp(found, 0.0f, std::max(0.0f, duration - 1.0f));
-				cue.confidence = confidence;
-				cue.detected = true;
-				cue.beatAligned = aligned;
-				if (a_cfg.autoBPM) {
-					cue.bpm = bpm;
-				}
-			} else {
-				spdlog::warn("[VictoryEncore] low-confidence intro cue ({:.2f}) for '{}', keeping fallback {:.2f}s",
-					confidence, a_path, cue.introEnd);
-				if (a_cfg.autoBPM) {
-					cue.bpm = bpm;
-				}
+		std::vector<double> score(hi - lo, 0.0);
+		for (std::size_t i = lo; i < hi; ++i) {
+			score[i - lo] = scoreAt(i);
+		}
+		const double best = *std::max_element(score.begin(), score.end());
+		std::size_t bestIdx = lo;
+		for (std::size_t j = 0; j < score.size(); ++j) {
+			if (score[j] >= best * 0.99) {
+				bestIdx = lo + j;
+				break;
 			}
 		}
+		float found = static_cast<float>(bestIdx) * kHop;
+
+		float phase = 0.0f;
+		const float bpm = EstimateBPM(onsets, kHop, phase);
+		const float beatSec = 60.0f / bpm;
+		bool aligned = false;
+
+		// Refine to the strongest percussive onset / beat grid within +/- 0.15s
+		// of the detected transition so the dance starts exactly on the drop.
+		if (best > 1e-6 && duration > beatSec * 4.0f) {
+			float bestGrid = found;
+			double bestGridScore = -1.0;
+			const std::size_t center = static_cast<std::size_t>(found / kHop);
+			const std::size_t radius = 3;  // +/- 0.15 s
+			const std::size_t a = center > radius ? center - radius : 0;
+			const std::size_t bIdx = std::min(onsets.size(), center + radius + 1);
+			for (std::size_t idx = a; idx < bIdx && idx < hi; ++idx) {
+				if (idx < pre || idx + post >= energy.size()) {
+					continue;
+				}
+				const float t = static_cast<float>(idx) * kHop;
+				const double beatDist = std::fabs(std::fmod(t - phase + beatSec * 0.5f, beatSec) - beatSec * 0.5f);
+				const double onsetBonus = onsets[idx] / (peakO + 1e-9);
+				const double s = scoreAt(idx) * (1.0 + 0.10 * onsetBonus) *
+					(beatDist < 0.08f ? 1.08 : 1.0);
+				if (s > bestGridScore) {
+					bestGridScore = s;
+					bestGrid = t;
+				}
+			}
+			if (bestGridScore >= best * 0.85) {
+				found = bestGrid;
+				aligned = true;
+			}
+		}
+
+		const auto idx = static_cast<std::size_t>(found / kHop);
+		const double ePre = idx >= pre ? Avg(prefE, idx - pre, idx) : 0.0;
+		const double ePost = idx + post <= energy.size() ? Avg(prefE, idx, idx + post) : 0.0;
+		const double oPre = idx >= pre ? Avg(prefO, idx - pre, idx) : 0.0;
+		const double oPost = idx + post <= onsets.size() ? Avg(prefO, idx, idx + post) : 0.0;
+		const bool sustained = (ePost >= ePre * 1.06 || oPost >= oPre * 1.12) &&
+		                       ePost >= 0.08 * peakE;
+
+		cue.introEnd = std::clamp(found, 0.5f, std::max(0.5f, duration - 0.5f));
 		cue.duration = duration;
+		cue.bpm = bpm;
+		cue.confidence = static_cast<float>(std::clamp(best / 1.2, 0.0, 1.0));
+		cue.beatAligned = aligned;
+		cue.detected = true;
 
 		spdlog::info("[VictoryEncore] music cue '{}' [{}]: duration={:.2f}s introEnd={:.2f}s "
-		             "bpm={:.0f} confidence={:.2f} beatAligned={}",
+		             "bpm={:.0f} confidence={:.2f} onsetAligned={} sustained={}",
 			a_path, cue.edid, cue.duration, cue.introEnd, cue.bpm,
-			cue.confidence, cue.beatAligned);
+			cue.confidence, aligned, sustained);
 	}
 }

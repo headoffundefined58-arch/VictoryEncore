@@ -203,7 +203,7 @@ def build_esl(sndr_subs, imad_templates, ligh_subs, fact_subs):
     # when running build_assets.py --esl-only.
     slots = [f"track_{i:02d}.wav" for i in range(1, 17)] + existing
     for idx, name in enumerate(slots):
-        if len(sound_records) >= 33:
+        if len(sound_records) >= 64:
             break
         edid = music_edid(name)
         if edid in used_edids:
@@ -440,11 +440,8 @@ def main():
     if esl_only:
         print("ESL-only mode: existing WAV files untouched")
         return
-    for old in ("intro.wav", "dance.wav"):
-        p = os.path.join(SOUND_DIR, old)
-        if os.path.exists(p):
-            os.remove(p)
-    synth_wav(os.path.join(SOUND_DIR, "showcase.wav"), 32.0, 120, "showcase")
+    # Never delete, rename or overwrite any WAV in Sound/SFX/VictoryEncore/.
+    # User-provided music is authoritative; this tool only builds records.
     # sanity: check ESL parses cleanly (GRUP size = sum of child record sizes)
     d = open(os.path.join(DATA, "VictoryEncore.esl"), "rb").read()
     off = 0

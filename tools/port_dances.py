@@ -167,13 +167,14 @@ def main():
                 rows.append(cols)
         print("Shake More source not present; regenerating OAR configs from dances.txt")
 
-    # Unique priority per submod (10 + index): eliminates OAR same-priority conflict warnings.
+    # Unique high priority per submod: no same-priority conflicts and outranks
+    # ordinary idle replacers while staying below INT32_MAX.
     for idx, cols in enumerate(rows):
         token, title, sub = int(cols[0]), cols[1], cols[3]
         dst_dir = os.path.join(OAR_ROOT, sub)
         os.makedirs(dst_dir, exist_ok=True)
         with open(os.path.join(dst_dir, "config.json"), "w", encoding="utf-8") as f:
-            json.dump(oar_config(token, title, 10 + idx), f, ensure_ascii=False, indent=2)
+            json.dump(oar_config(token, title, 2147483000 + idx), f, ensure_ascii=False, indent=2)
 
     patch_esl_add_dance_token()
     print("dances:", len(rows), "OAR configs; HKX copy stats:", stats)
