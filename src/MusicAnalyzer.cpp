@@ -213,8 +213,9 @@ namespace VE
 				a_path, cue.introEnd);
 			return;
 		}
-		const std::vector<std::uint8_t> data(std::istreambuf_iterator<char>(f),
-			std::istreambuf_iterator<char>());
+		const std::istreambuf_iterator<char> begin(f);
+		const std::istreambuf_iterator<char> end;
+		const std::vector<std::uint8_t> data(begin, end);
 
 		std::uint32_t sampleRate = 0;
 		const auto mono = DecodeWav(data, sampleRate);
