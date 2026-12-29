@@ -2,7 +2,10 @@
 
 #include "DanceLibrary.h"
 
+#include <chrono>
+#include <cstdint>
 #include <fstream>
+#include <random>
 #include <sstream>
 #include <string>
 
@@ -91,5 +94,25 @@ namespace VE
 		const auto* e = &entries[a_cursor % entries.size()];
 		++a_cursor;
 		return e;
+	}
+
+	const DanceEntry* DanceLibrary::PickRandom(int a_excludeToken) const
+	{
+		if (entries.empty()) {
+			return nullptr;
+		}
+		if (entries.size() == 1) {
+			return &entries.front();
+		}
+		static std::mt19937 rng{ static_cast<std::uint32_t>(
+			std::chrono::steady_clock::now().time_since_epoch().count()) };
+		std::uniform_int_distribution<std::size_t> dist(0, entries.size() - 1);
+		for (int attempt = 0; attempt < 16; ++attempt) {
+			const auto* e = &entries[dist(rng)];
+			if (e->token != a_excludeToken) {
+				return e;
+			}
+		}
+		return &entries[dist(rng)];
 	}
 }

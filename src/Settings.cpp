@@ -128,6 +128,10 @@ namespace VE
 		s.enemySearchRadius = GetFloat(map, "enemysearchradius", 12000.0f);
 		s.minKills = GetInt(map, "minkills", 1);
 		s.introDuration = GetFloat(map, "introduration", 20.0f);
+		s.autoDetectIntro = GetBool(map, "bautodetectintro", true);
+		s.introMin = GetFloat(map, "intromin", 3.0f);
+		s.introMax = GetFloat(map, "intromax", 60.0f);
+		s.autoBPM = GetBool(map, "bautobpm", true);
 		s.killSegmentDuration = GetFloat(map, "killsegmentduration", 2.2f);
 		s.segmentTransitions = GetBool(map, "bsegmenttransitions", true);
 		s.bpm = GetFloat(map, "bpm", 120.0f);
@@ -140,6 +144,7 @@ namespace VE
 		s.stageLightIntensity = GetFloat(map, "stagelightintensity", 2.5f);
 		s.useCorpseTarget = GetBool(map, "busecorpsetarget", false);
 		s.musicSound = GetStr(map, "musicsound", "VE_ShowcaseMusic");
+		s.musicFile = GetStr(map, "musicfile", "Data\\Sound\\SFX\\VictoryEncore\\showcase.wav");
 		s.musicDuration = GetFloat(map, "musicduration", 32.0f);
 		s.musicVolume = GetFloat(map, "musicvolume", 0.85f);
 		s.useCatalogDance = GetBool(map, "usecatalogdance", true);
@@ -151,15 +156,17 @@ namespace VE
 		s.musicVolume = std::clamp(s.musicVolume, 0.0f, 1.0f);
 		s.introDuration = std::max(1.0f, s.introDuration);
 		s.musicDuration = std::max(s.introDuration + 1.0f, s.musicDuration);
+		s.introMin = std::clamp(s.introMin, 0.0f, 30.0f);
+		s.introMax = std::max(s.introMin + 1.0f, s.introMax);
 		s.enemySearchRadius = std::max(500.0f, s.enemySearchRadius);
 		s.victoryDelay = std::max(0.1f, s.victoryDelay);
 
 		g_settings = s;
-		spdlog::info("[VictoryEncore] settings loaded: encoreKey=0x{:X} intro={:.1f}s "
-		             "music={} ({:.1f}s) catalogDance={} danceToken={} bpm={:.0f} "
-		             "shake={:.2f} dolly={:.2f}",
-			s.encoreKey, s.introDuration, s.musicSound, s.musicDuration,
-			s.useCatalogDance, s.danceToken, s.bpm,
+		spdlog::info("[VictoryEncore] settings loaded: encoreKey=0x{:X} autoIntro={} "
+		             "fallbackIntro={:.1f}s music={} file='{}' catalogDance={} "
+		             "danceToken={} bpm={:.0f} shake={:.2f} dolly={:.2f}",
+			s.encoreKey, s.autoDetectIntro, s.introDuration, s.musicSound,
+			s.musicFile, s.useCatalogDance, s.danceToken, s.bpm,
 			s.beatShakeStrength, s.dollyZoomStrength);
 	}
 

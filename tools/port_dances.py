@@ -3,9 +3,10 @@
 - Source packs: <MOD>/Shake More/DS_<token> - <title>/{female,male}/mt_idle.hkx
 - Target: <MOD>/meshes/actors/character/animations/OpenAnimationReplacer/
           VictoryEncoreDances/DS_<token>/{config.json,female/mt_idle.hkx,male/mt_idle.hkx}
-- Selection condition uses GLOB VE_DanceToken in VictoryEncore.esl (editorID,
-  so fully load-order independent). HKX files are hardlinked (same NTFS volume)
-  to avoid ~3 GB of duplicate data.
+- Selection condition uses GLOB VE_DanceToken in VictoryEncore.esl
+  (pluginName + local formID, load-order independent). HKX files are real
+  standalone copies so the mod does not depend on NTFS hardlinks or on the
+  original "Shake More" source folder being present.
 """
 import json
 import os
@@ -64,7 +65,7 @@ def patch_esl_add_dance_token():
             glob_body = (make_sub(b"EDID", b"VE_DanceToken\0") +
                          make_sub(b"FNAM", b"f") +
                          make_sub(b"FLTV", struct.pack("<f", 0.0)))
-            rec = make_record(b"GLOB", 0x009, glob_body)
+            rec = make_record(b"GLOB", 0x809, glob_body)
             out.extend(make_group(b"GLOB", [rec]))
             off = end
             continue
@@ -87,21 +88,21 @@ def patch_esl_add_dance_token():
         with open(staged, "wb") as f:
             f.write(bytes(out))
         print("MOD ESL locked (game running?); staged copy ->", staged)
-    print("VictoryEncore.esl: added GLOB 0x009 VE_DanceToken ->", len(out), "bytes")
+    print("VictoryEncore.esl: added GLOB 0x809 VE_DanceToken ->", len(out), "bytes")
 
 
-def link_or_copy(src, dst):
+def copy_standalone(src, dst):
+    """Always write a real standalone copy; break any pre-existing hardlink
+    via atomic replace (no bulk-delete on existing files)."""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if os.path.exists(dst):
-        if os.path.samefile(dst, src) or os.stat(dst).st_size == os.stat(src).st_size:
+        st = os.stat(dst)
+        if st.st_nlink == 1 and st.st_size == os.stat(src).st_size and not os.path.samefile(dst, src):
             return "exists"
-        os.remove(dst)
-    try:
-        os.link(src, dst)
-        return "hardlink"
-    except OSError:
-        shutil.copyfile(src, dst)
-        return "copy"
+    tmp = dst + ".ve_tmp"
+    shutil.copyfile(src, tmp)
+    os.replace(tmp, dst)
+    return "copy"
 
 
 def main():
@@ -112,7 +113,7 @@ def main():
                    "author": "VictoryEncore"}, f, ensure_ascii=False, indent=2)
 
     rows = []
-    stats = {"hardlink": 0, "copy": 0, "exists": 0}
+    stats = {"copy": 0, "exists": 0}
     for name in sorted(os.listdir(SRC)):
         p = os.path.join(SRC, name)
         if not os.path.isdir(p):
@@ -137,7 +138,7 @@ def main():
                 {
                     "condition": "CompareValues",
                     "requiredVersion": "1.0.0.0",
-                    "Value A": {"form": {"editorID": "VE_DanceToken"}},
+                    "Value A": {"form": {"pluginName": "VictoryEncore.esl", "formID": "809"}},
                     "Comparison": "==",
                     "Value B": {"value": token},
                 }
@@ -151,7 +152,7 @@ def main():
             if not os.path.exists(src_hkx):
                 print("MISSING", src_hkx)
                 continue
-            mode = link_or_copy(src_hkx, os.path.join(dst_dir, sex, "mt_idle.hkx"))
+            mode = copy_standalone(src_hkx, os.path.join(dst_dir, sex, "mt_idle.hkx"))
             stats[mode] += 1
         rows.append(f"{token}|{title}|{duration:.3f}|{sub}")
 
@@ -161,7 +162,7 @@ def main():
     open(CATALOG, "w", encoding="utf-8").write(text)
     shutil.copyfile(CATALOG, MOD_CATALOG)
     patch_esl_add_dance_token()
-    print("dances.txt:", len(rows), "entries; HKX link stats:", stats)
+    print("dances.txt:", len(rows), "entries; HKX copy stats:", stats)
 
 
 if __name__ == "__main__":

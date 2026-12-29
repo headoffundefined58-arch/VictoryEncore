@@ -96,6 +96,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist/SKSE/Plugins/VictoryEncore" | Out-Null
           Copy-Item "data/Sound/SFX/VictoryEncore/*.wav" "dist/Sound/SFX/VictoryEncore/"
           Copy-Item "data/SKSE/Plugins/VictoryEncore/killmoves.txt" "dist/SKSE/Plugins/VictoryEncore/"
+          if (Test-Path "data/SKSE/Plugins/VictoryEncore/dances.txt") {
+            Copy-Item "data/SKSE/Plugins/VictoryEncore/dances.txt" "dist/SKSE/Plugins/VictoryEncore/"
+          }
 
       - name: Verify DLL exports and imports
         shell: bash

@@ -327,23 +327,25 @@ def synth_wav(path, duration, bpm, kind):
         for b in range(nbeats):
             t0 = b * beat
             prog = t0 / intro_len
+            # Quiet, gradually rising build-up so the 20s drop is unmistakable
+            # to the plugin's automatic intro detector.
             if b % 2 == 0:
-                add(t0, 0.25, lambda t, l, p=prog: kick(t, l) * (0.35 + 0.65 * p))
+                add(t0, 0.25, lambda t, l, p=prog: kick(t, l) * (0.14 + 0.24 * p))
             if prog > 0.35 and b % 2 == 1:
-                add(t0, 0.16, snare)
+                add(t0, 0.16, lambda t, l: snare(t, l) * 0.45)
             if prog > 0.55:
-                add(t0 + beat * 0.5, 0.06, hat)
+                add(t0 + beat * 0.5, 0.06, lambda t, l: hat(t, l) * 0.45)
             if prog > 0.20:
                 freq = 110.0 * (2 ** ((b % 8) / 12.0)) * (1.0 + 0.6 * prog)
-                add(t0, beat * 0.9, tone(freq, 0.11 + 0.08 * prog, 4.0))
+                add(t0, beat * 0.9, tone(freq, 0.04 + 0.05 * prog, 4.0))
         # continuous rising noise/whoosh, ending smoothly at intro_len
         for i in range(min(total, intro_samples)):
             t = i / rate
             p = t / intro_len
-            samples[i] += (p ** 2.2) * 0.12 * rng.uniform(-1, 1)
+            samples[i] += (p ** 2.4) * 0.035 * rng.uniform(-1, 1)
         # drop impact on the downbeat where the dance begins (no gap / no cut)
-        add(intro_len - 0.04, 0.7, tone(55.0, 0.35, 5.0))
-        add(intro_len, 0.26, kick)
+        add(intro_len - 0.04, 0.6, tone(55.0, 0.16, 5.0))
+        add(intro_len, 0.26, lambda t, l: kick(t, l) * 1.15)
 
     if kind in ("showcase", "dance"):
         # 4/4 dance groove. For "showcase" it runs from intro_len to the end,
@@ -354,13 +356,14 @@ def synth_wav(path, duration, bpm, kind):
         for b in range(nbeats):
             t0 = start + b * beat
             if b > 0:
-                add(t0, 0.26, kick)
+                add(t0, 0.26, lambda t, l: kick(t, l) * 1.15)
             if b % 2 == 1:
-                add(t0, 0.18, snare)
+                add(t0, 0.18, lambda t, l: snare(t, l) * 1.2)
             for s in range(4):
-                add(t0 + s * beat / 4.0, 0.05, hat)
-            add(t0, beat * 0.8, tone(notes[b % len(notes)] * 0.5, 0.18, 5.0))
-            add(t0 + beat * 0.5, beat * 0.45, tone(notes[(b + 2) % len(notes)] * 2, 0.08, 8.0))
+                add(t0 + s * beat / 4.0, 0.05, lambda t, l: hat(t, l) * 1.2)
+            add(t0, beat * 0.8, tone(notes[b % len(notes)] * 0.5, 0.22, 5.0))
+            add(t0 + beat * 0.5, beat * 0.45, tone(notes[(b + 2) % len(notes)] * 2, 0.10, 8.0))
+            add(t0, beat * 0.8, tone(notes[b % len(notes)] * 0.25, 0.16, 3.5))
 
     # soft-clip + fade edges
     for i in range(total):

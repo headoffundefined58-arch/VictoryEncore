@@ -3,6 +3,7 @@
 #include "Showcase.h"
 #include "Platform.h"
 #include "DanceLibrary.h"
+#include "MusicAnalyzer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -176,9 +177,31 @@ namespace VE
 	void Showcase::Initialize()
 	{
 		Settings::Get().Load();
+		MusicAnalyzer::Get().Analyze(Settings::Get().musicFile, Settings::Get());
 		LoadKillmoveTable();
 		DanceLibrary::Get().Load();
 		ResolveForms();
+	}
+
+	float Showcase::IntroEnd() const
+	{
+		const auto& cfg = Settings::Get();
+		const auto& cue = MusicAnalyzer::Get().Cue();
+		return cfg.autoDetectIntro && cue.detected ? cue.introEnd : cfg.introDuration;
+	}
+
+	float Showcase::MusicLen() const
+	{
+		const auto& cfg = Settings::Get();
+		const auto& cue = MusicAnalyzer::Get().Cue();
+		return cfg.autoDetectIntro && cue.detected ? cue.duration : cfg.musicDuration;
+	}
+
+	float Showcase::BeatBPM() const
+	{
+		const auto& cfg = Settings::Get();
+		const auto& cue = MusicAnalyzer::Get().Cue();
+		return cfg.autoBPM && cfg.autoDetectIntro && cue.detected ? cue.bpm : cfg.bpm;
 	}
 
 	void Showcase::Reset()
@@ -196,6 +219,7 @@ namespace VE
 		encoreCount = 0;
 		hotkeyDownPrev = false;
 		activeDanceToken = 0;
+		lastDanceToken = 0;
 		danceCatalogCursor = 0;
 		if (danceTokenGlobal) {
 			danceTokenGlobal->value = 0.0f;
@@ -298,9 +322,10 @@ namespace VE
 		}
 
 		// Build the replay list from captured killmove animations, repeating it
-		// until the montage covers the intro (default 20 s). Music is ONE
-		// continuous track that starts here and is never cut at blackout/dance.
-		const float montageTarget = std::max(1.0f, cfg.introDuration - kBlackoutDuration);
+		// until the montage covers the detected intro. Music is ONE continuous
+		// track that starts here and is never cut at blackout/dance.
+		const float introEnd = IntroEnd();
+		const float montageTarget = std::max(0.0f, introEnd - kBlackoutDuration);
 		std::vector<std::string> source = captured;
 		if (source.empty()) {
 			// Fallback to a handful of VioLens events so the montage is never empty.
@@ -319,11 +344,11 @@ namespace VE
 		plan.clear();
 		float total = 0.0f;
 		std::size_t idx = 0;
-		while (total < montageTarget && plan.size() < 64) {
+		do {
 			plan.push_back(source[idx % source.size()]);
 			total += cfg.killSegmentDuration;
 			++idx;
-		}
+		} while (total < montageTarget && plan.size() < 64);
 		planIndex = 0;
 		segmentTimer = cfg.killSegmentDuration;
 		phase = Phase::kMontage;
@@ -346,9 +371,10 @@ namespace VE
 		PlayMusic(musicHandle, cfg.musicSound);
 		TriggerSegment(0, a_player);
 
-		spdlog::info("[VictoryEncore] SHOWCASE START: kills={} captured={} intro={:.1f}s "
-		             "montage={:.1f}s segments={} music={}",
-			killCount, captured.size(), cfg.introDuration, total, plan.size(), cfg.musicSound);
+		spdlog::info("[VictoryEncore] SHOWCASE START: kills={} captured={} introEnd={:.2f}s "
+		             "montage={:.2f}s segments={} music={} (autoIntro={})",
+			killCount, captured.size(), introEnd, montageTarget, plan.size(),
+			cfg.musicSound, cfg.autoDetectIntro && MusicAnalyzer::Get().Cue().detected);
 	}
 
 	void Showcase::TriggerSegment(std::size_t a_index, RE::PlayerCharacter* a_player)
@@ -456,21 +482,23 @@ namespace VE
 		if (cfg.useCatalogDance && !lib.Entries().empty()) {
 			const DanceEntry* entry = cfg.danceToken > 0
 				? lib.ByToken(cfg.danceToken)
-				: lib.PickSequential(danceCatalogCursor);
+				: lib.PickRandom(lastDanceToken);
 			if (entry) {
 				activeDanceToken = entry->token;
+				lastDanceToken = entry->token;
 				if (danceTokenGlobal) {
 					danceTokenGlobal->value = static_cast<float>(entry->token);
 				}
 				TriggerCatalogDance(a_player, entry->token);
-				spdlog::info("[VictoryEncore] catalog dance: token={} '{}' ({:.1f}s, {})",
+				spdlog::info("[VictoryEncore] random catalog dance: token={} '{}' ({:.1f}s, {})",
 					entry->token, entry->title, entry->duration, entry->submod);
 			}
 		} else if (!cfg.danceEvent.empty()) {
 			a_player->NotifyAnimationGraph(RE::BSFixedString(cfg.danceEvent.c_str()));
 		}
-		spdlog::info("[VictoryEncore] STAGE LIGHTS UP -> DANCE (key=0x{:X}, music t={:.1f}s/{:.1f}s, no cut)",
-			cfg.encoreKey, musicTimer, cfg.musicDuration);
+		spdlog::info("[VictoryEncore] STAGE LIGHTS UP -> DANCE at introEnd={:.2f}s "
+		             "(key=0x{:X}, music t={:.2f}s/{:.2f}s, no cut)",
+			IntroEnd(), cfg.encoreKey, musicTimer, MusicLen());
 	}
 
 	void Showcase::TriggerCatalogDance(RE::PlayerCharacter* a_player, int a_token)
@@ -643,7 +671,7 @@ namespace VE
 		}
 
 		// Two beats per side-step, quarter-note bounce, eighth-note hip sway.
-		const float beat = clock * cfg.bpm / 60.0f;
+		const float beat = clock * BeatBPM() / 60.0f;
 		const float phase = beat * 6.28318530718f;
 		const float bounce = std::abs(std::sin(phase)) * 5.5f;
 		const float sway = std::sin(phase * 0.5f) * 7.0f;
@@ -715,7 +743,7 @@ namespace VE
 		musicTimer += a_delta;
 		segmentTimer += a_delta;
 
-		const float montageTarget = std::max(1.0f, cfg.introDuration - kBlackoutDuration);
+		const float montageTarget = std::max(0.0f, IntroEnd() - kBlackoutDuration);
 		if (montageTime >= montageTarget) {
 			StartBlackout();
 			return;
@@ -747,7 +775,7 @@ namespace VE
 
 		const bool keepGoing = keyDown || encoreRequested ||
 			(clock - lastEncoreKeyTime <= cfg.encoreWindow);
-		if (musicTimer >= cfg.musicDuration) {
+		if (musicTimer >= MusicLen()) {
 			if (keepGoing) {
 				// Encore: loop the SAME single track from the top and keep
 				// dancing, without ending the show or slicing the audio.
@@ -779,7 +807,7 @@ namespace VE
 		auto* tps = static_cast<RE::ThirdPersonState*>(state);
 
 		// Beat envelope: sharp attack on each beat, exponential decay.
-		const float beatPos = std::fmod(clock * cfg.bpm / 60.0f, 1.0f);
+		const float beatPos = std::fmod(clock * BeatBPM() / 60.0f, 1.0f);
 		const float beatPulse = std::exp(-beatPos * 6.0f);
 
 		// 1) Subtle beat-synced screen/view shake.

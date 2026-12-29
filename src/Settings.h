@@ -12,7 +12,11 @@ namespace VE
 		float    victoryDelay{ 1.2f };
 		float    enemySearchRadius{ 12000.0f };
 		int      minKills{ 1 };
-		float    introDuration{ 20.0f };          // intro end / dance start (s)
+		float    introDuration{ 20.0f };          // fallback intro end / dance start (s)
+		bool     autoDetectIntro{ true };         // detect intro end from the WAV itself
+		float    introMin{ 3.0f };                // earliest detectable intro end (s)
+		float    introMax{ 60.0f };               // latest detectable intro end (s)
+		bool     autoBPM{ true };                 // detect beat rate from the WAV
 		float    killSegmentDuration{ 2.2f };
 		bool     segmentTransitions{ true };
 		float    bpm{ 120.0f };
@@ -25,10 +29,11 @@ namespace VE
 		float    stageLightIntensity{ 2.5f };
 		bool     useCorpseTarget{ false };
 		std::string musicSound{ "VE_ShowcaseMusic" };
-		float    musicDuration{ 32.0f };          // full single track length (s)
+		std::string musicFile{ "Data\\Sound\\SFX\\VictoryEncore\\showcase.wav" };
+		float    musicDuration{ 32.0f };          // fallback full single track length (s)
 		float    musicVolume{ 0.85f };
 		bool     useCatalogDance{ true };         // use ported OAR dance animations
-		int      danceToken{ 0 };                 // 0 = rotate through catalog
+		int      danceToken{ 0 };                 // 0 = random dance each victory
 		std::string danceEvent{};
 
 		static void Load();

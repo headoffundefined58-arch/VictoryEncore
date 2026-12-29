@@ -66,6 +66,7 @@ namespace VE
 		RE::BSSoundHandle                  musicHandle{};
 		RE::TESGlobal*                     danceTokenGlobal{ nullptr };
 		int                                activeDanceToken{ 0 };
+		int                                lastDanceToken{ 0 };
 		std::size_t                        danceCatalogCursor{ 0 };
 
 		RE::TESImageSpaceModifier*         imodBlackout{ nullptr };
@@ -114,5 +115,8 @@ namespace VE
 		void ApplyCamera(float a_delta);
 
 		[[nodiscard]] bool IsKillmoveEvent(const char* a_event) const;
+		[[nodiscard]] float IntroEnd() const;
+		[[nodiscard]] float MusicLen() const;
+		[[nodiscard]] float BeatBPM() const;
 	};
 }

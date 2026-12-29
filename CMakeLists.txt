@@ -25,6 +25,7 @@ set(SOURCES
     src/Platform.cpp
     src/Settings.cpp
     src/DanceLibrary.cpp
+    src/MusicAnalyzer.cpp
     src/Showcase.cpp
     src/Hooks.cpp
 )
