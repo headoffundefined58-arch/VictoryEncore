@@ -51,47 +51,11 @@ namespace
 		return a_deg * (3.14159265358979323846f / 180.0f);
 	}
 
-	float RadToDeg(float a_rad)
-	{
-		return a_rad * (180.0f / 3.14159265358979323846f);
-	}
-
-	RE::NiPoint3 RotateZVec(const RE::NiPoint3& a_v, float a_angle)
-	{
-		const float c = std::cos(a_angle);
-		const float s = std::sin(a_angle);
-		return RE::NiPoint3{ a_v.x * c - a_v.y * s, a_v.x * s + a_v.y * c, a_v.z };
-	}
-
 	RE::NiMatrix3 RotateEuler(const RE::NiMatrix3& a_base, float a_x, float a_y, float a_z)
 	{
 		RE::NiMatrix3 delta;
 		delta.SetEulerAnglesXYZ(a_x, a_y, a_z);
 		return a_base * delta;
-	}
-
-	RE::NiQuaternion RotateQuatZ(const RE::NiQuaternion& a_q, float a_angle)
-	{
-		const float half = a_angle * 0.5f;
-		const RE::NiQuaternion r{ std::cos(half), 0.0f, 0.0f, std::sin(half) };
-		return RE::NiQuaternion{
-			r.w * a_q.w - r.x * a_q.x - r.y * a_q.y - r.z * a_q.z,
-			r.w * a_q.x + r.x * a_q.w + r.y * a_q.z - r.z * a_q.y,
-			r.w * a_q.y - r.x * a_q.z + r.y * a_q.w + r.z * a_q.x,
-			r.w * a_q.z + r.x * a_q.y - r.y * a_q.x + r.z * a_q.w
-		};
-	}
-
-	RE::NiQuaternion RotateQuatX(const RE::NiQuaternion& a_q, float a_angle)
-	{
-		const float half = a_angle * 0.5f;
-		const RE::NiQuaternion r{ std::cos(half), std::sin(half), 0.0f, 0.0f };
-		return RE::NiQuaternion{
-			r.w * a_q.w - r.x * a_q.x - r.y * a_q.y - r.z * a_q.z,
-			r.w * a_q.x + r.x * a_q.w + r.y * a_q.z - r.z * a_q.y,
-			r.w * a_q.y - r.x * a_q.z + r.y * a_q.w + r.z * a_q.x,
-			r.w * a_q.z + r.x * a_q.y - r.y * a_q.x + r.z * a_q.w
-		};
 	}
 
 	template <class T>
@@ -560,11 +524,6 @@ namespace VE
 		followerCombatEndTimer = 0.0f;
 		danceReapplyLeft = 0;
 
-		SaveCamera();
-		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
-			cam->cameraTarget = a_winner->GetHandle();
-			cam->ForceThirdPerson();
-		}
 		currentMusicEdid = track->edid;
 		PlayMusic(musicHandle, currentMusicEdid);
 		TriggerSegment(0);
@@ -600,11 +559,6 @@ namespace VE
 		}
 		if (!performer) {
 			return;
-		}
-		if (cfg.segmentTransitions && plan.size() > 1) {
-			if (auto* cam = RE::PlayerCamera::GetSingleton()) {
-				cam->yaw += DegToRad(18.0f);
-			}
 		}
 		performer->NotifyAnimationGraph(RE::BSFixedString(item.event.c_str()));
 		if (!npcMode && cfg.useCorpseTarget && lastVictim.get()) {
@@ -693,13 +647,7 @@ namespace VE
 			return;
 		}
 
-		// No blackout / no IMAD: camera simply returns to the winner and dance
-		// begins on the exact audio-derived transition frame.
-		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
-			cam->cameraTarget = center->GetHandle();
-			cam->ForceThirdPerson();
-		}
-
+		// No blackout / no IMAD, and no camera ownership: LDA:R owns camera/TDM.
 		std::vector<RE::NiPointer<RE::Actor>> performers;
 		performers.push_back(RE::NiPointer<RE::Actor>{ center });
 		if (!npcMode && cfg.addPartners && !cfg.dancePartners.empty()) {
@@ -796,7 +744,6 @@ namespace VE
 			danceTokenGlobal->value = 0.0f;
 		}
 		ClearStagePerformers();
-		RestoreCamera();
 		spdlog::info("[VictoryEncore] normal stop (encores={}, npcMode={})", encoreCount, npcMode);
 		winner.reset();
 		npcMode = false;
@@ -813,7 +760,6 @@ namespace VE
 			danceTokenGlobal->value = 0.0f;
 		}
 		ClearStagePerformers();
-		RestoreCamera();
 		if (phase != Phase::kIdle) {
 			if (auto* player = RE::PlayerCharacter::GetSingleton(); player && !player->IsDead()) {
 				player->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
@@ -857,11 +803,6 @@ namespace VE
 			danceTokenGlobal->value = static_cast<float>(a_token);
 		}
 		winner = RE::NiPointer<RE::Actor>{ player };
-		SaveCamera();
-		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
-			cam->cameraTarget = player->GetHandle();
-			cam->ForceThirdPerson();
-		}
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
 		SpawnStageLights(player);
 		TriggerCatalogDance(player, a_token);
@@ -882,7 +823,6 @@ namespace VE
 		if (danceTokenGlobal) {
 			danceTokenGlobal->value = 0.0f;
 		}
-		RestoreCamera();
 		winner.reset();
 		spdlog::info("[VictoryEncore] dance preview stopped");
 	}
@@ -918,35 +858,7 @@ namespace VE
 		}
 	}
 
-	void Showcase::SaveCamera()
-	{
-		if (cameraSaved) {
-			return;
-		}
-		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
-			cameraSaved = true;
-			savedFirstPerson = cam->IsInFirstPerson();
-			savedWorldFOV = cam->worldFOV;
-			savedCameraTarget = cam->cameraTarget;
-		}
-	}
-
-	void Showcase::RestoreCamera()
-	{
-		if (!cameraSaved) {
-			return;
-		}
-		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
-			cam->worldFOV = savedWorldFOV;
-			cam->cameraTarget = savedCameraTarget;
-			if (savedFirstPerson) {
-				cam->ForceFirstPerson();
-			}
-		}
-		cameraSaved = false;
-	}
-
-	void Showcase::ApplyProceduralDance(RE::Actor* a_centerActor)
+		void Showcase::ApplyProceduralDance(RE::Actor* a_centerActor)
 	{
 		const auto& cfg = Settings::Get();
 		if (npcMode || activeDanceToken != 0 || !cfg.danceEvent.empty()) {
@@ -1091,114 +1003,6 @@ namespace VE
 		}
 	}
 
-	void Showcase::ProtectCamera(RE::PlayerCamera* a_cam, RE::ThirdPersonState* a_tps)
-	{
-		auto* w = winner.get();
-		if (!w || !a_tps || !a_cam) {
-			return;
-		}
-		const auto base = w->GetPosition();
-		const RE::NiPoint3 focus{ base.x, base.y, base.z + 105.0f };
-		RE::NiPoint3 camPos = focus + a_tps->translation;
-
-		if (std::isfinite(a_tps->collisionPosValid) && a_tps->collisionPosValid > 0.5f) {
-			const auto hit = a_tps->collisionPos;
-			const float maxDist = std::max(110.0f, focus.GetDistance(hit) - 12.0f);
-			const float curDist = focus.GetDistance(camPos);
-			if (curDist > maxDist && curDist > 1e-3f) {
-				camPos = focus + a_tps->translation * (maxDist / curDist);
-			}
-			if (camPos.z < hit.z + 12.0f) {
-				camPos.z = hit.z + 12.0f;
-			}
-		}
-
-		constexpr float kMinDist = 105.0f;
-		float dist = focus.GetDistance(camPos);
-		if (dist < kMinDist) {
-			if (dist < 1e-3f) {
-				camPos = focus + RE::NiPoint3{ -kMinDist, 0.0f, 40.0f };
-			} else {
-				camPos = focus + (camPos - focus) * (kMinDist / dist);
-			}
-			dist = kMinDist;
-		}
-
-		constexpr float kBodyRadius = 58.0f;
-		for (const auto& handle : stagePerformers) {
-			auto* actor = handle.get();
-			if (!actor) {
-				continue;
-			}
-			const auto p = actor->GetPosition();
-			const RE::NiPoint3 center{ p.x, p.y, p.z + 95.0f };
-			const RE::NiPoint3 diff = camPos - center;
-			const float d = diff.Length();
-			if (d < kBodyRadius && d > 1e-3f) {
-				camPos = center + diff * (kBodyRadius / d);
-			}
-		}
-
-		camPos.z = std::max(camPos.z, base.z + 22.0f);
-		a_tps->translation = camPos - focus;
-	}
-
-	void Showcase::ApplyCamera(float a_delta)
-	{
-		const auto& cfg = Settings::Get();
-		const bool active = phase == Phase::kMontage || phase == Phase::kDance || previewMode;
-		if (!active) {
-			return;
-		}
-		auto* cam = RE::PlayerCamera::GetSingleton();
-		if (!cam) {
-			return;
-		}
-		auto* state = cam->currentState.get();
-		if (!state || state->id != RE::CameraState::kThirdPerson) {
-			return;
-		}
-		auto* tps = static_cast<RE::ThirdPersonState*>(state);
-
-		const float beatPos = std::fmod(clock * BeatBPM() / 60.0f, 1.0f);
-		const float beatPulse = std::exp(-beatPos * 6.0f);
-
-		const float shake = cfg.beatShakeStrength * 0.5f;
-		if (shake > 0.001f) {
-			const float amp = shake * (0.20f + 0.80f * beatPulse);
-			tps->translation += RE::NiPoint3{
-				std::sin(clock * 9.7f) * amp * 7.0f,
-				std::cos(clock * 7.3f) * amp * 7.0f,
-				std::sin(clock * 12.1f) * amp * 3.5f
-			};
-			tps->rotation = RotateQuatX(RotateQuatZ(tps->rotation, std::sin(clock * 8.3f) * amp * 0.016f),
-				std::cos(clock * 10.1f) * amp * 0.012f);
-		}
-
-		const float dollyZoom = cfg.dollyZoomStrength * 0.5f;
-		if (dollyZoom > 0.001f) {
-			const float dolly = phase == Phase::kMontage
-				? 1.0f + dollyZoom * (0.34f * std::sin(clock * 1.55f) + 0.06f * beatPulse)
-				: 1.0f + dollyZoom * (0.12f * std::sin(clock * 0.85f) + 0.03f * beatPulse);
-			const float safeDolly = std::clamp(dolly, 0.75f, 1.35f);
-			tps->translation = tps->translation * safeDolly;
-			const float baseFov = std::clamp(savedWorldFOV, 45.0f, 110.0f);
-			const float targetFov = RadToDeg(2.0f * std::atan(
-				std::tan(DegToRad(baseFov) * 0.5f) / safeDolly));
-			cam->worldFOV = std::clamp(targetFov, 35.0f, 100.0f);
-		}
-
-		if (cfg.cameraOrbitSpeed > 0.001f) {
-			const float speed = cfg.cameraOrbitSpeed * 0.5f;
-			const float angle = DegToRad(speed * a_delta);
-			tps->translation = RotateZVec(tps->translation, angle);
-			tps->rotation = RotateQuatZ(tps->rotation, angle);
-		}
-
-		// Anti-clipping in every active phase, including the kill-action montage.
-		ProtectCamera(cam, tps);
-	}
-
 	void Showcase::TickPhase(float a_delta, RE::Actor* a_centerActor)
 	{
 		switch (phase) {
@@ -1329,8 +1133,4 @@ namespace VE
 		followerWasInCombat = followerInCombat;
 	}
 
-	void Showcase::OnCameraUpdate(float a_delta)
-	{
-		ApplyCamera(a_delta);
-	}
 }

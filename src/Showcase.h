@@ -31,7 +31,6 @@ namespace VE
 		[[nodiscard]] bool IsPreviewing() const noexcept { return previewMode; }
 		[[nodiscard]] int PreviewToken() const noexcept { return previewToken; }
 		void OnFrame(float a_delta);
-		void OnCameraUpdate(float a_delta);
 
 	private:
 		enum class Phase
@@ -106,10 +105,6 @@ namespace VE
 		std::array<RE::TESObjectLIGH*, 3>    stageLightBases{ nullptr, nullptr, nullptr };
 		std::vector<RE::ObjectRefHandle>     stageLights{};
 
-		bool                                 cameraSaved{ false };
-		bool                                 savedFirstPerson{ false };
-		float                                savedWorldFOV{ 80.0f };
-		RE::ActorHandle                      savedCameraTarget{};
 		bool                                 bonesSaved{ false };
 		std::unordered_map<RE::NiAVObject*, SavedBone> savedBones{};
 
@@ -147,11 +142,6 @@ namespace VE
 
 		bool PlayMusic(RE::BSSoundHandle& a_handle, const std::string& a_edid);
 		void StopMusic(RE::BSSoundHandle& a_handle);
-		void SaveCamera();
-		void RestoreCamera();
-		void ApplyCamera(float a_delta);
-		void ProtectCamera(RE::PlayerCamera* a_cam, RE::ThirdPersonState* a_tps);
-
 		[[nodiscard]] bool IsKillmoveEvent(const char* a_event) const;
 		[[nodiscard]] bool IsNormalAttackEvent(const char* a_event) const;
 		[[nodiscard]] float IntroEnd() const;
