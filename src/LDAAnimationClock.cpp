@@ -3,10 +3,13 @@
 #include "LDAAnimationClock.h"
 #include "Platform.h"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -87,7 +90,7 @@ namespace
 		double seconds{ 0.0 };
 	};
 
-	OAR_API::Animations::IAnimationsInterface* g_oar{ nullptr };
+	std::atomic<OAR_API::Animations::IAnimationsInterface*> g_oar{ nullptr };
 	std::atomic<std::uint64_t> g_epoch{ 0 };
 	std::atomic<bool> g_active{ false };
 	std::mutex g_lock{};
@@ -126,12 +129,13 @@ namespace
 
 	bool ClockClip(RE::hkbClipGenerator* a_clip, const RE::hkbContext& a_context)
 	{
-		if (!g_active.load(std::memory_order_acquire) || !g_oar || !a_clip) return false;
+		auto* oar = g_oar.load(std::memory_order_acquire);
+		if (!g_active.load(std::memory_order_acquire) || !oar || !a_clip) return false;
 		const auto p = Snapshot();
 		if (p.epoch == 0 || p.epoch != g_epoch.load(std::memory_order_acquire)) return false;
 		if (!p.characters.contains(a_context.character)) return false;
 
-		const auto info = g_oar->GetCurrentReplacementAnimationInfo(a_clip);
+		const auto info = oar->GetCurrentReplacementAnimationInfo(a_clip);
 		if (!IsDanceMod(info.modName.c_str()) ||
 			std::string_view(info.subModName.c_str()) != std::string_view(p.submod)) return false;
 
@@ -221,13 +225,50 @@ namespace VE
 
 	void LDAAnimationClock::SetOAR(OAR_API::Animations::IAnimationsInterface* a_oar) noexcept
 	{
-		g_oar = a_oar;
+		g_oar.store(a_oar, std::memory_order_release);
+	}
+
+	bool ResolveOAR() noexcept
+	{
+		if (g_oar.load(std::memory_order_acquire)) return true;
+		const auto* mod = ::GetModuleHandleW(L"OpenAnimationReplacer.dll");
+		if (!mod) return false;
+		const auto request = reinterpret_cast<OAR_API::Animations::_RequestPluginAPI_Animations>(
+			::GetProcAddress(mod, "RequestPluginAPI_Animations"));
+		if (!request) return false;
+		auto* api = request(OAR_API::Animations::InterfaceVersion::V1,
+			"VictoryEncore", REL::Version{ 1, 0, 0, 0 });
+		if (!api) return false;
+		g_oar.store(api, std::memory_order_release);
+		return true;
+	}
+
+	bool Executable(std::uintptr_t a_address) noexcept
+	{
+		MEMORY_BASIC_INFORMATION info{};
+		return a_address && ::VirtualQuery(reinterpret_cast<const void*>(a_address), &info, sizeof(info)) &&
+			info.State == MEM_COMMIT &&
+			!(info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) &&
+			(info.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
+	}
+
+	void LogHookOwner(const char* a_name, std::uintptr_t a_address) noexcept
+	{
+		HMODULE mod{};
+		wchar_t filename[MAX_PATH]{};
+		if (::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+			GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			reinterpret_cast<LPCWSTR>(a_address), &mod) &&
+			::GetModuleFileNameW(mod, filename, MAX_PATH)) {
+			spdlog::info("[VictoryEncore] OAR dance clock chain {}: {} @ {:X}",
+				a_name, std::filesystem::path(filename).filename().string(), a_address);
+		}
 	}
 
 	bool LDAAnimationClock::Install()
 	{
 		if (g_originalUpdate && g_originalDeactivate && g_originalGenerate) return true;
-		if (!g_oar) {
+		if (!ResolveOAR()) {
 			spdlog::warn("[VictoryEncore] OAR Animations API unavailable; dance clock not installed");
 			return false;
 		}
@@ -235,18 +276,44 @@ namespace VE
 		auto** vtable = reinterpret_cast<void**>(table.address());
 		if (!vtable) return false;
 
-		void* origUpdate = nullptr;
-		void* origDeactivate = nullptr;
-		void* origGenerate = nullptr;
-		if (!Platform::PatchSlot(&vtable[kUpdateSlot], reinterpret_cast<void*>(&UpdateThunk), origUpdate) ||
-			!Platform::PatchSlot(&vtable[kDeactivateSlot], reinterpret_cast<void*>(&DeactivateThunk), origDeactivate) ||
-			!Platform::PatchSlot(&vtable[kGenerateSlot], reinterpret_cast<void*>(&GenerateThunk), origGenerate)) {
-			spdlog::error("[VictoryEncore] failed to hook hkbClipGenerator vtable");
+		void* slots[] = {
+			&vtable[kUpdateSlot], &vtable[kDeactivateSlot], &vtable[kGenerateSlot]
+		};
+		void* thunks[] = {
+			reinterpret_cast<void*>(&UpdateThunk),
+			reinterpret_cast<void*>(&DeactivateThunk),
+			reinterpret_cast<void*>(&GenerateThunk)
+		};
+		const char* names[] = { "Update", "Deactivate", "Generate" };
+		void* originals[3]{};
+		for (std::size_t i = 0; i < 3; ++i) {
+			if (!Executable(reinterpret_cast<std::uintptr_t>(slots[i])) ||
+				!Executable(reinterpret_cast<std::uintptr_t>(*slots[i]))) {
+				spdlog::error("[VictoryEncore] hkbClipGenerator vtable {} is not executable", names[i]);
+				return false;
+			}
+			originals[i] = *slots[i];
+			LogHookOwner(names[i], reinterpret_cast<std::uintptr_t>(originals[i]));
+		}
+
+		std::size_t patched = 0;
+		for (; patched < 3; ++patched) {
+			void* ignored = nullptr;
+			if (!Platform::PatchSlot(slots[patched], thunks[patched], ignored)) {
+				break;
+			}
+		}
+		if (patched != 3) {
+			for (std::size_t i = 0; i < patched; ++i) {
+				void* ignored = nullptr;
+				Platform::PatchSlot(slots[i], originals[i], ignored);
+			}
+			spdlog::error("[VictoryEncore] failed to hook hkbClipGenerator vtable; rolled back {} slots", patched);
 			return false;
 		}
-		g_originalUpdate = reinterpret_cast<ClipUpdateFn>(origUpdate);
-		g_originalDeactivate = reinterpret_cast<ClipDeactivateFn>(origDeactivate);
-		g_originalGenerate = reinterpret_cast<ClipGenerateFn>(origGenerate);
+		g_originalUpdate = reinterpret_cast<ClipUpdateFn>(originals[0]);
+		g_originalDeactivate = reinterpret_cast<ClipDeactivateFn>(originals[1]);
+		g_originalGenerate = reinterpret_cast<ClipGenerateFn>(originals[2]);
 		spdlog::info("[VictoryEncore] OAR dance clock installed (hkbClipGenerator Update/Deactivate/Generate)");
 		return true;
 	}
@@ -254,6 +321,7 @@ namespace VE
 	void LDAAnimationClock::Start(std::uint64_t a_epoch, std::vector<const void*> a_characters,
 		std::string a_submod, double a_duration)
 	{
+		Install();
 		Stop();
 		{
 			std::scoped_lock lock(g_lock);
