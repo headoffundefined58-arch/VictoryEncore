@@ -481,6 +481,9 @@ namespace VE
 			              0.20f * oNorm[i] + 0.15f * bNorm[i];
 		}
 		const auto fSmooth = MovingAverage(fullness, 10);
+		// Wider smoothing for state transitions so individual percussion hits
+		// cannot masquerade as an intro-to-verse step.
+		const auto fSlow = MovingAverage(fullness, 12);
 		const auto fNorm = NormalizePercentiles(fSmooth, 5.0f, 95.0f);
 		const float peakF = *std::max_element(fullness.begin(), fullness.end());
 		const float peakE = *std::max_element(energy.begin(), energy.end());
@@ -497,14 +500,14 @@ namespace VE
 		const std::size_t sustainFrames = std::max<std::size_t>(
 			2, static_cast<std::size_t>(1.2f / kHop));
 
-		const float baseline = Percentile(fSmooth, 10.0f);
-		const float plateau = Percentile(fSmooth, 80.0f);
+		const float baseline = Percentile(fSlow, 10.0f);
+		const float plateau = Percentile(fSlow, 80.0f);
 		const float span = std::max(0.05f, plateau - baseline);
 		const float enterThr = baseline + 0.30f * span;
 		const float leaveThr = baseline + 0.28f * span;
 		const float stepThr = 0.18f * span;
 		const std::size_t stepWin = std::max<std::size_t>(
-			4, static_cast<std::size_t>(0.65f / kHop));
+			6, static_cast<std::size_t>(1.0f / kHop));
 
 		// 1) Intro end: first *step* into the body state, not merely the point
 		//    where a slow build-up crosses an absolute loudness threshold.
@@ -516,8 +519,8 @@ namespace VE
 		const std::size_t searchEnd = n > sustainFrames + stepWin
 			? n - sustainFrames - stepWin : searchStart;
 		for (std::size_t i = searchStart; i < searchEnd; ++i) {
-			const float pre = MeanRange(fNorm, i - stepWin, i);
-			const float post = MeanRange(fNorm, i, i + stepWin);
+			const float pre = MeanRange(fSlow, i - stepWin, i);
+			const float post = MeanRange(fSlow, i, i + stepWin);
 			if (post >= enterThr && (post - pre) >= stepThr) {
 				introIdx = SnapToOnset(i, onsets, fNorm,
 					static_cast<std::size_t>(0.3f / kHop), n - sustainFrames);
@@ -528,10 +531,10 @@ namespace VE
 			// No pronounced step: fall back to the first sustained rise into
 			// the body state, still fully audio-derived.
 			for (std::size_t i = searchStart; i + sustainFrames < n; ++i) {
-				if (fSmooth[i] < enterThr) {
+				if (fSlow[i] < enterThr) {
 					continue;
 				}
-				if (MeanRange(fSmooth, i, i + sustainFrames) >= enterThr) {
+				if (MeanRange(fSlow, i, i + sustainFrames) >= enterThr) {
 					introIdx = SnapToOnset(i, onsets, fNorm,
 						static_cast<std::size_t>(0.3f / kHop), n - sustainFrames);
 					break;
@@ -558,9 +561,9 @@ namespace VE
 				outroIdx = lowStart;
 				// Walk back to the beginning of the decrescendo.
 				const std::size_t lookback = std::min(outroIdx,
-					static_cast<std::size_t>(3.0f / kHop));
+					static_cast<std::size_t>(5.0f / kHop));
 				for (std::size_t i = outroIdx; i > outroIdx - lookback; --i) {
-					if (eNorm[i - 1] <= eNorm[i] + 0.02f) {
+					if (eNorm[i - 1] <= eNorm[i] + 0.05f) {
 						outroIdx = i - 1;
 					} else {
 						break;
