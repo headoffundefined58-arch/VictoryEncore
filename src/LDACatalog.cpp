@@ -196,6 +196,14 @@ namespace VE
 		return pool[dist(rng)];
 	}
 
+	std::string LDACatalog::MusicPath(const LDASong& a_song) const
+	{
+		if (root.empty() || a_song.folder.empty() || a_song.musicFile.empty()) {
+			return {};
+		}
+		return (std::filesystem::path(root) / a_song.folder / a_song.musicFile).string();
+	}
+
 	CameraTrack LDACatalog::LoadCamera(const LDASong& a_song) const
 	{
 		CameraTrack out;

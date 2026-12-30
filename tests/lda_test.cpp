@@ -62,6 +62,10 @@ int main(int argc, char** argv)
 		Check(cam.Sample(cam.duration * 0.5f, pos, rot), "camera sample at mid-song");
 		const float qLen = std::sqrt(rot[0]*rot[0] + rot[1]*rot[1] + rot[2]*rot[2] + rot[3]*rot[3]);
 		Check(std::abs(qLen - 1.0f) < 0.01f, "slerp quaternion stays normalized");
+		const auto musicPath = catalog.MusicPath(*song);
+		Check(!musicPath.empty() && musicPath.find(song->folder) != std::string::npos &&
+			musicPath.find(song->musicFile) != std::string::npos,
+			"music path resolves inside the song package");
 		const auto facial = catalog.LoadFacial(*song);
 		Check(facial.Valid(), "facial timeline loaded");
 		float expr[32]{}, mod[32]{}, phon[32]{};

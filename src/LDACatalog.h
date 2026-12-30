@@ -83,6 +83,7 @@ namespace VE
 		[[nodiscard]] const LDASong* ByToken(int a_token) const noexcept;
 		[[nodiscard]] const LDASong* PickRandom(int a_lastToken) const noexcept;
 
+		[[nodiscard]] std::string MusicPath(const LDASong& a_song) const;
 		[[nodiscard]] CameraTrack LoadCamera(const LDASong& a_song) const;
 		[[nodiscard]] FacialTrack LoadFacial(const LDASong& a_song) const;
 

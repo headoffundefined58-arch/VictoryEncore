@@ -358,7 +358,7 @@ namespace VE
 		if (const auto it = introCache.find(a_song.token); it != introCache.end()) {
 			return it->second;
 		}
-		MusicAnalyzer::Get().Analyze(a_song.musicFile);
+		MusicAnalyzer::Get().Analyze(LDACatalog::Get().MusicPath(a_song));
 		const auto& cue = MusicAnalyzer::Get().Cue();
 		float intro = cue.detected ? cue.introEnd : 0.0f;
 		intro = std::clamp(intro, 0.0f, std::max(0.0f, a_song.duration - 1.0f));
@@ -404,7 +404,7 @@ namespace VE
 			spdlog::error("[VictoryEncore] no LDA:R song packages found; skipping showcase");
 			return;
 		}
-		if (!LDAAudio::Get().Load(song->musicFile)) {
+		if (!LDAAudio::Get().Load(catalog.MusicPath(*song))) {
 			return;
 		}
 		const float intro = DetectIntroEnd(*song);
@@ -757,7 +757,7 @@ namespace VE
 		if (previewMode) StopPreview();
 		if (phase != Phase::kIdle) Abort();
 		ResolveForms();
-		if (!LDAAudio::Get().Load(song->musicFile)) return;
+		if (!LDAAudio::Get().Load(LDACatalog::Get().MusicPath(*song))) return;
 		previewMode = true;
 		previewToken = a_token;
 		currentSong = song;
