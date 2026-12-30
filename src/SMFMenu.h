@@ -13,5 +13,8 @@ namespace VE
 		void FlushIfDirty();
 
 		void Unregister();
+
+		// Center-screen volume readout driven by numpad +/- during a dance.
+		void ShowVolumeToast(int a_percent);
 	}
 }

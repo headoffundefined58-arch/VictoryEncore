@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -30,8 +31,16 @@ namespace VE
 			using namespace VE::I18n;
 
 			struct Vec2 { float x, y; };
+			struct ImGuiIOView { int configFlags; int backendFlags; Vec2 displaySize; };
 
 			using RenderFn = void(__stdcall*)();
+
+			// ImGuiWindowFlags: NoDecoration | AlwaysAutoResize | NoBackground |
+			// NoSavedSettings | NoInputs | NoFocusOnAppearing |
+			// NoBringToFrontOnFocus | NoDocking
+			constexpr int kToastFlags = 0x2B | 0x40 | 0x80 | 0x100 |
+				0x30200 | 0x1000 | 0x2000 | 0x80000;
+			constexpr int kCondAlways = 1;
 
 			struct Api
 			{
@@ -45,6 +54,12 @@ namespace VE
 				void (*separatorText)(const char*) = nullptr;                // igSeparatorText
 				void (*separator)() = nullptr;                               // igSeparator
 				void (*addSectionItem)(const char*, RenderFn) = nullptr;     // AddSectionItem
+				bool (*begin)(const char*, bool*, int) = nullptr;            // igBegin
+				void (*end)() = nullptr;                                     // igEnd
+				void (*setNextWindowPos)(Vec2, int, Vec2) = nullptr;         // igSetNextWindowPos
+				void* (*getIO)() = nullptr;                                  // igGetIO
+				std::int64_t (*registerHud)(RenderFn) = nullptr;             // RegisterHudElement
+				void (*unregisterHud)(std::uint64_t) = nullptr;              // UnregisterHudElement
 
 				[[nodiscard]] bool Ready() const noexcept
 				{
@@ -56,6 +71,9 @@ namespace VE
 			Api               g_api{};
 			bool              g_registered{ false };
 			std::atomic<bool> g_dirty{ false };
+			std::atomic<int>  g_toastPercent{ 85 };
+			std::atomic<double> g_toastUntil{ 0.0 };
+			std::int64_t      g_hudId{ 0 };
 
 			template <class T>
 			T Resolve(const char* a_name)
@@ -78,6 +96,12 @@ namespace VE
 				a_api.separatorText   = Resolve<decltype(Api::separatorText)>("igSeparatorText");
 				a_api.separator       = Resolve<decltype(Api::separator)>("igSeparator");
 				a_api.addSectionItem  = Resolve<decltype(Api::addSectionItem)>("AddSectionItem");
+				a_api.begin           = Resolve<decltype(Api::begin)>("igBegin");
+				a_api.end             = Resolve<decltype(Api::end)>("igEnd");
+				a_api.setNextWindowPos = Resolve<decltype(Api::setNextWindowPos)>("igSetNextWindowPos");
+				a_api.getIO           = Resolve<decltype(Api::getIO)>("igGetIO");
+				a_api.registerHud     = Resolve<decltype(Api::registerHud)>("RegisterHudElement");
+				a_api.unregisterHud   = Resolve<decltype(Api::unregisterHud)>("UnregisterHudElement");
 				return a_api.Ready();
 			}
 
@@ -90,6 +114,37 @@ namespace VE
 			{
 				const auto& list = Settings::Get().dancePartners;
 				return std::find(list.begin(), list.end(), a_name) != list.end();
+			}
+
+			double NowSeconds() noexcept
+			{
+				using namespace std::chrono;
+				return duration<double>(steady_clock::now().time_since_epoch()).count();
+			}
+
+			void __stdcall RenderVolumeToast()
+			{
+				try {
+					if (!g_api.begin || !g_api.end || !g_api.setNextWindowPos || !g_api.textUnformatted) return;
+					if (NowSeconds() > g_toastUntil.load(std::memory_order_acquire)) return;
+					float w = 1280.0f;
+					float h = 720.0f;
+					if (g_api.getIO) {
+						if (const auto* io = static_cast<const ImGuiIOView*>(g_api.getIO())) {
+							w = io->displaySize.x;
+							h = io->displaySize.y;
+						}
+					}
+					g_api.setNextWindowPos({ w * 0.5f, h * 0.5f }, kCondAlways, { 0.5f, 0.5f });
+					if (g_api.begin("##VEVolumeToast", nullptr, kToastFlags)) {
+						char buf[64];
+						std::snprintf(buf, sizeof(buf), "%s %d%%",
+							T(Str::Volume), g_toastPercent.load(std::memory_order_acquire));
+						g_api.textUnformatted(buf, nullptr);
+						g_api.end();
+					}
+				} catch (...) {
+				}
 			}
 
 			void __stdcall RenderPage()
@@ -125,16 +180,6 @@ namespace VE
 					if (g_api.checkbox(T(Str::PlayerVictory), &cfg.playerVictory)) MarkDirty();
 					if (g_api.checkbox(T(Str::FollowerVictory), &cfg.followerVictory)) MarkDirty();
 					if (g_api.checkbox(T(Str::NpcVictory), &cfg.npcVictory)) MarkDirty();
-					g_api.separator();
-					if (g_api.checkbox(T(Str::FinisherPriority), &cfg.finisherPriority)) MarkDirty();
-					if (g_api.sliderFloat(T(Str::Volume), &cfg.musicVolume, 0.0f, 1.0f, "%.0f%%", 0)) {
-						MarkDirty();
-					}
-					if (g_api.sliderFloat(T(Str::ManualCameraIdle), &cfg.manualCameraIdleTimeout,
-						1.0f, 20.0f, "%.1fs", 0)) {
-						MarkDirty();
-					}
-
 					if (g_api.checkbox(T(Str::AddPartners), &cfg.addPartners)) MarkDirty();
 					if (cfg.addPartners) {
 						const auto followers = Showcase::Get().GetFollowerNames();
@@ -156,8 +201,14 @@ namespace VE
 							}
 						}
 					}
+					g_api.separator();
+					if (g_api.sliderFloat(T(Str::ManualCameraIdle), &cfg.manualCameraIdleTimeout,
+						1.0f, 20.0f, "%.1fs", 0)) {
+						MarkDirty();
+					}
 
 					// LDA:R songs: each entry binds dance + music + camera + facial.
+					// Selecting an entry previews the dance together with its music.
 					const auto& songs = Showcase::Get().Songs();
 					if (!songs.empty()) {
 						g_api.separatorText(T(Str::SongList));
@@ -192,10 +243,19 @@ namespace VE
 			}
 			LoadTranslations();
 			g_api.addSectionItem("VictoryEncore/Settings", &RenderPage);
+			if (g_api.registerHud && g_api.begin && g_api.end && g_api.setNextWindowPos) {
+				g_hudId = g_api.registerHud(&RenderVolumeToast);
+			}
 			g_registered = true;
-			spdlog::info("[VictoryEncore] SMF menu registered (lang='{}' skyrim='{}')",
-				ActiveLanguageName(), SkyrimLanguage());
+			spdlog::info("[VictoryEncore] SMF menu registered (lang='{}' skyrim='{}' hud={})",
+				ActiveLanguageName(), SkyrimLanguage(), g_hudId);
 			return true;
+		}
+
+		void ShowVolumeToast(int a_percent)
+		{
+			g_toastPercent.store(std::clamp(a_percent, 0, 100), std::memory_order_release);
+			g_toastUntil.store(NowSeconds() + 1.6, std::memory_order_release);
 		}
 
 		void FlushIfDirty()
@@ -213,6 +273,10 @@ namespace VE
 
 		void Unregister()
 		{
+			if (g_api.unregisterHud && g_hudId != 0) {
+				g_api.unregisterHud(static_cast<std::uint64_t>(g_hudId));
+				g_hudId = 0;
+			}
 			g_registered = false;
 			g_api = Api{};
 		}

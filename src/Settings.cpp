@@ -134,7 +134,13 @@ namespace VE
 		s.npcVictory = GetBool(map, "bnpcvictory", GetBool(map, "bkillervictoryshowcase", true));
 		s.addPartners = GetBool(map, "baddpartners", GetBool(map, "bdancewithfollowers", true));
 		s.dancePartners = SplitList(GetStr(map, "dancepartners", ""));
-		s.musicVolume = GetFloat(map, "musicvolume", 0.85f);
+		if (map.contains("musicvolumepercent")) {
+			s.musicVolumePct = GetInt(map, "musicvolumepercent", 85);
+		} else {
+			const float legacy = GetFloat(map, "musicvolume", 0.85f);
+			const float pct = legacy <= 1.0f ? legacy * 100.0f : legacy;
+			s.musicVolumePct = static_cast<int>(std::lround(pct / 5.0f)) * 5;
+		}
 		s.danceToken = GetInt(map, "dancetoken", 0);
 
 		s.victoryDelay = GetFloat(map, "victorydelay", 1.2f);
@@ -147,13 +153,13 @@ namespace VE
 		s.cameraOrbitSpeed = GetFloat(map, "cameraorbitspeed", 18.0f);
 		s.ldaRoot = GetStr(map, "ldaroot", s.ldaRoot);
 
-		s.musicVolume = std::clamp(s.musicVolume, 0.0f, 1.0f);
+		s.musicVolumePct = std::clamp(s.musicVolumePct, 0, 100);
 		s.victoryDelay = std::max(0.1f, s.victoryDelay);
 		s.enemySearchRadius = std::max(500.0f, s.enemySearchRadius);
 		s.manualCameraIdleTimeout = std::clamp(s.manualCameraIdleTimeout, 0.5f, 60.0f);
 		g_settings = s;
-		spdlog::info("[VictoryEncore] settings loaded: player={} follower={} npc={} volume={:.2f}",
-			s.playerVictory, s.followerVictory, s.npcVictory, s.musicVolume);
+		spdlog::info("[VictoryEncore] settings loaded: player={} follower={} npc={} volume={}%",
+			s.playerVictory, s.followerVictory, s.npcVictory, s.musicVolumePct);
 	}
 
 	void Settings::Save()
@@ -180,7 +186,8 @@ namespace VE
 			{ "baddpartners", s.addPartners ? "1" : "0" },
 			{ "dancepartners", partners },
 			{ "menulanguage", s.menuLanguage },
-			{ "musicvolume", fmt::format("{:.2f}", s.musicVolume) },
+			{ "musicvolumepercent", std::to_string(s.musicVolumePct) },
+			{ "musicvolume", fmt::format("{:.2f}", s.VolumeRatio()) },
 			{ "dancetoken", std::to_string(s.danceToken) },
 			{ "victorydelay", fmt::format("{:.2f}", s.victoryDelay) },
 			{ "enemysearchradius", fmt::format("{:.1f}", s.enemySearchRadius) },
@@ -220,7 +227,7 @@ namespace VE
 			std::string want;
 			if (k == "bplayervictory" || k == "bfollowervictory" || k == "bnpcvictory" ||
 			    k == "baddpartners" || k == "dancepartners" || k == "menulanguage" ||
-			    k == "musicvolume" || k == "dancetoken") {
+			    k == "musicvolume" || k == "musicvolumepercent" || k == "dancetoken") {
 				want = "General";
 			} else if (k == "victorydelay" || k == "enemysearchradius" || k == "minkills") {
 				want = "Combat";

@@ -1,0 +1,32 @@
+#pragma once
+
+#include "OARAnimations.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace VE
+{
+	// Drives the LDA:R OAR dance hkx from the same audio clock as music.wav.
+	// LDA:R's own runtime hooks hkbClipGenerator::Update/Deactivate/Generate
+	// for this purpose; VictoryEncore chains the same vtable slots.
+	class LDAAnimationClock
+	{
+	public:
+		static LDAAnimationClock& Get();
+
+		void SetOAR(OAR_API::Animations::IAnimationsInterface* a_oar) noexcept;
+		bool Install();
+		void Start(std::uint64_t a_epoch, std::vector<const void*> a_characters,
+			std::string a_submod, double a_duration);
+		void SetSeconds(double a_seconds);
+		void Stop();
+		[[nodiscard]] bool Active() const noexcept;
+
+	private:
+		LDAAnimationClock() = default;
+		LDAAnimationClock(const LDAAnimationClock&) = delete;
+		LDAAnimationClock& operator=(const LDAAnimationClock&) = delete;
+	};
+}

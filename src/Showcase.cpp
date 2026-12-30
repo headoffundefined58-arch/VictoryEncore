@@ -3,15 +3,26 @@
 #include "Showcase.h"
 #include "LDAAudio.h"
 #include "LDACamera.h"
+#include "LDAAnimationClock.h"
 #include "LDAFacial.h"
 #include "MusicAnalyzer.h"
 #include "Platform.h"
 #include "ReplayPlanner.h"
+#include "SMFMenu.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
 #include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <string>
+#include <string_view>
 
 namespace
 {
@@ -120,6 +131,20 @@ namespace VE
 		currentFollowerFaction = RE::TESForm::LookupByEditorID<RE::TESFaction>("CurrentFollowerFaction");
 		humanoidKeyword = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("ActorTypeHumanoid");
 
+		if (!oarAnimations) {
+			if (auto* mod = ::GetModuleHandleW(L"OpenAnimationReplacer.dll")) {
+				const auto request = reinterpret_cast<OAR_API::Animations::_RequestPluginAPI_Animations>(
+					::GetProcAddress(mod, "RequestPluginAPI_Animations"));
+				if (request) {
+					oarAnimations = request(OAR_API::Animations::InterfaceVersion::V1,
+						"VictoryEncore", REL::Version{ 1, 0, 0, 0 });
+				}
+			}
+		}
+		LDAAnimationClock::Get().SetOAR(oarAnimations);
+		LDAAnimationClock::Get().Install();
+		spdlog::info("[VictoryEncore] OAR animations API={}", oarAnimations != nullptr);
+
 		if (!sink) {
 			sink = new AnimEventSink();
 			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
@@ -149,28 +174,24 @@ namespace VE
 	{
 		ResolveForms();
 		const auto& cfg = Settings::Get();
-		LDAAudio::Get().SetVolume(cfg.musicVolume);
+		LDAAudio::Get().SetVolume(cfg.VolumeRatio());
 		LDACatalog::Get().Load(cfg.ldaRoot);
-		spdlog::info("[VictoryEncore] settings applied: player={} follower={} npc={} volume={:.2f}",
-			cfg.playerVictory, cfg.followerVictory, cfg.npcVictory, cfg.musicVolume);
+		spdlog::info("[VictoryEncore] settings applied: player={} follower={} npc={} volume={}%",
+			cfg.playerVictory, cfg.followerVictory, cfg.npcVictory, cfg.musicVolumePct);
 	}
 
 	void Showcase::Reset()
 	{
 		Abort();
 		StopPreview();
-		wasInCombat = false;
-		followerWasInCombat = false;
 		victoryArmed = false;
-		followerVictoryArmed = false;
 		combatEndTimer = 0.0f;
-		followerCombatEndTimer = 0.0f;
 		roster.clear();
 		captured.clear();
 		lastVictim.reset();
 		lastFollowerKiller.reset();
+		lastAllyCombatant.reset();
 		killCount = 0;
-		followerKillCount = 0;
 		plan.clear();
 		segmentTimes.clear();
 		planIndex = 0;
@@ -210,6 +231,7 @@ namespace VE
 		const auto& cfg = Settings::Get();
 		if (a_actor == RE::PlayerCharacter::GetSingleton()) return cfg.playerVictory;
 		if (cfg.followerVictory && a_actor->IsPlayerTeammate()) return true;
+		if (cfg.npcVictory && lastAllyCombatant.get() == a_actor) return true;
 		for (const auto& handle : roster) {
 			if (handle.get() == a_actor) return true;
 		}
@@ -253,9 +275,6 @@ namespace VE
 	{
 		if (!a_follower || phase != Phase::kIdle) return;
 		lastFollowerKiller = RE::NiPointer<RE::Actor>{ a_follower };
-		++followerKillCount;
-		followerVictoryArmed = true;
-		followerCombatEndTimer = 0.0f;
 	}
 
 	bool Showcase::IsHumanoid(RE::Actor* a_actor) const
@@ -265,6 +284,22 @@ namespace VE
 		if (!race) return false;
 		if (humanoidKeyword && race->HasKeyword(humanoidKeyword)) return true;
 		return race->HasKeywordString("ActorTypeHumanoid");
+	}
+
+	const void* Showcase::CharacterInstance(RE::Actor* a_actor)
+	{
+		if (!a_actor) return nullptr;
+		RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
+		if (!a_actor->GetAnimationGraphManager(manager) || !manager) return nullptr;
+		RE::BSSpinLockGuard lock(manager->GetRuntimeData().updateLock);
+		for (auto& g : manager->graphs) {
+			if (g && g->holder == a_actor &&
+				(std::string_view(g->projectName.c_str()) == "DefaultFemale" ||
+				 std::string_view(g->projectName.c_str()) == "DefaultMale")) {
+				return &g->characterInstance;
+			}
+		}
+		return nullptr;
 	}
 
 	std::vector<RE::NiPointer<RE::Actor>> Showcase::CollectFollowers() const
@@ -311,7 +346,7 @@ namespace VE
 		roster.clear();
 		killCount = 0;
 		lastVictim.reset();
-		(void)CollectFollowers();
+		const auto followers = CollectFollowers();
 		auto* processLists = RE::ProcessLists::GetSingleton();
 		if (processLists) {
 			const auto sqRadius = Settings::Get().enemySearchRadius * Settings::Get().enemySearchRadius;
@@ -321,7 +356,14 @@ namespace VE
 				auto* actor = ptr.get();
 				if (!actor || actor == a_actor || actor->IsDead() || actor->IsPlayerTeammate()) continue;
 				if (actor->GetPosition().GetSquaredDistance(origin) > sqRadius) continue;
-				if (!actor->IsHostileToActor(a_actor)) continue;
+				bool hostileToParty = actor->IsHostileToActor(a_actor);
+				for (const auto& fh : followers) {
+					if (const auto* f = fh.get(); f && actor->IsHostileToActor(f)) {
+						hostileToParty = true;
+						break;
+					}
+				}
+				if (!hostileToParty) continue;
 				roster.push_back(std::move(ptr));
 				if (sink) actor->AddAnimationGraphEventSink(sink);
 			}
@@ -443,9 +485,17 @@ namespace VE
 			}
 		}
 		AddStagePerformers(performers);
+		std::vector<const void*> characters;
+		for (const auto& handle : stagePerformers) {
+			if (auto* actor = handle.get()) {
+				if (const void* ch = CharacterInstance(actor)) characters.push_back(ch);
+			}
+		}
+		++danceEpoch;
+		LDAAnimationClock::Get().Start(danceEpoch, characters, song->oarSubmod, songDuration);
 		TriggerLDADance(song->token);
 
-		if (!LDAAudio::Get().Play(cfg.musicVolume)) {
+		if (!LDAAudio::Get().Play(cfg.VolumeRatio())) {
 			Abort();
 			return;
 		}
@@ -503,6 +553,9 @@ namespace VE
 		}
 		for (const auto& handle : stagePerformers) {
 			if (auto* actor = handle.get(); actor && !actor->IsDead()) {
+				// OAR caches condition results per actor; clearing is required
+				// before IdleForceDefaultState so DS_* replacements take effect.
+				if (oarAnimations) oarAnimations->ClearConditionStateData(actor);
 				actor->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
 			}
 		}
@@ -516,6 +569,13 @@ namespace VE
 			danceTokenGlobal->value = 0.0f;
 		}
 		danceReapplyLeft = 0;
+		LDAAnimationClock::Get().Stop();
+		for (const auto& handle : stagePerformers) {
+			if (auto* actor = handle.get(); !actor->IsDead()) {
+				if (oarAnimations) oarAnimations->ClearConditionStateData(actor);
+				actor->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
+			}
+		}
 	}
 
 	void Showcase::TriggerSegment(std::size_t a_index)
@@ -591,6 +651,7 @@ namespace VE
 		LDAAudio::Get().Stop();
 		LDACameraController::Get().Stop();
 		LDAFacialController::Get().Stop();
+		LDAAnimationClock::Get().Stop();
 		ClearLDADance();
 		ClearStagePerformers();
 		RestoreCamera();
@@ -605,6 +666,7 @@ namespace VE
 		LDAAudio::Get().Stop();
 		LDACameraController::Get().Stop();
 		LDAFacialController::Get().Stop();
+		LDAAnimationClock::Get().Stop();
 		ClearLDADance();
 		ClearStagePerformers();
 		RestoreCamera();
@@ -642,21 +704,23 @@ namespace VE
 		cameraOwned = false;
 	}
 
-	void Showcase::ApplyVolumeDelta(float a_delta)
+	void Showcase::ApplyVolumeDelta(int a_step)
 	{
 		auto& cfg = Settings::Mutable();
-		cfg.musicVolume = std::clamp(cfg.musicVolume + a_delta, 0.0f, 1.0f);
-		LDAAudio::Get().SetVolume(cfg.musicVolume);
+		cfg.musicVolumePct = std::clamp(cfg.musicVolumePct + a_step, 0, 100);
+		LDAAudio::Get().SetVolume(cfg.VolumeRatio());
+		SMFMenu::ShowVolumeToast(cfg.musicVolumePct);
 		Settings::Save();
-		spdlog::info("[VictoryEncore] volume {:.0f}%", cfg.musicVolume * 100.0f);
+		spdlog::info("[VictoryEncore] volume {}%", cfg.musicVolumePct);
 	}
 
-	void Showcase::HandleHotkeys()
+	void Showcase::HandleHotkeys(float a_delta)
 	{
 		if (phase == Phase::kIdle && !previewMode) {
 			spaceWasDown = Platform::IsKeyDown(VK_SPACE);
 			volPlusWasDown = Platform::IsKeyDown(VK_ADD);
 			volMinusWasDown = Platform::IsKeyDown(VK_SUBTRACT);
+			volumeHoldTimer = 0.0f;
 			return;
 		}
 		const bool space = Platform::IsKeyDown(VK_SPACE);
@@ -668,11 +732,24 @@ namespace VE
 		spaceWasDown = space;
 
 		const bool plus = Platform::IsKeyDown(VK_ADD);
-		if (plus && !volPlusWasDown) ApplyVolumeDelta(0.05f);
-		volPlusWasDown = plus;
-
 		const bool minus = Platform::IsKeyDown(VK_SUBTRACT);
-		if (minus && !volMinusWasDown) ApplyVolumeDelta(-0.05f);
+		const bool initialPress = (plus && !volPlusWasDown) || (minus && !volMinusWasDown);
+		if (plus || minus) {
+			bool trigger = initialPress;
+			if (!initialPress) {
+				volumeHoldTimer += a_delta;
+				if (volumeHoldTimer >= 0.16f) {
+					volumeHoldTimer = 0.0f;
+					trigger = true;
+				}
+			} else {
+				volumeHoldTimer = 0.0f;
+			}
+			if (trigger) ApplyVolumeDelta(plus ? 5 : -5);
+		} else {
+			volumeHoldTimer = 0.0f;
+		}
+		volPlusWasDown = plus;
 		volMinusWasDown = minus;
 	}
 
@@ -681,6 +758,7 @@ namespace VE
 		phaseTime += a_delta;
 		montageTime += a_delta;
 		musicTimer = LDAAudio::Get().Position();
+		LDAAnimationClock::Get().SetSeconds(musicTimer);
 
 		if (!plan.empty() && segmentTimes.size() == plan.size()) {
 			while (planIndex + 1 < plan.size() && montageTime >= segmentTimes[planIndex + 1]) {
@@ -700,6 +778,7 @@ namespace VE
 	{
 		phaseTime += a_delta;
 		musicTimer = LDAAudio::Get().Position();
+		LDAAnimationClock::Get().SetSeconds(musicTimer);
 		if (auto* center = winner.get()) {
 			LDAFacialController::Get().Update(musicTimer, center);
 		}
@@ -714,6 +793,7 @@ namespace VE
 				}
 				for (const auto& handle : stagePerformers) {
 					if (auto* actor = handle.get(); actor && !actor->IsDead()) {
+						if (oarAnimations) oarAnimations->ClearConditionStateData(actor);
 						actor->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
 					}
 				}
@@ -766,8 +846,12 @@ namespace VE
 		songDuration = song->duration > 0.0f ? song->duration : LDAAudio::Get().Duration();
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
+		if (const void* ch = CharacterInstance(player)) {
+			++danceEpoch;
+			LDAAnimationClock::Get().Start(danceEpoch, { ch }, song->oarSubmod, songDuration);
+		}
 		TriggerLDADance(song->token);
-		if (!LDAAudio::Get().Play(Settings::Get().musicVolume)) {
+		if (!LDAAudio::Get().Play(Settings::Get().VolumeRatio())) {
 			StopPreview();
 			return;
 		}
@@ -788,6 +872,7 @@ namespace VE
 		LDAAudio::Get().Stop();
 		LDACameraController::Get().Stop();
 		LDAFacialController::Get().Stop();
+		LDAAnimationClock::Get().Stop();
 		ClearLDADance();
 		ClearStagePerformers();
 		RestoreCamera();
@@ -800,7 +885,7 @@ namespace VE
 	{
 		clock += a_delta;
 		LDAAudio::Get().Update();
-		HandleHotkeys();
+		HandleHotkeys(a_delta);
 
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		if (!player) return;
@@ -823,54 +908,83 @@ namespace VE
 		const auto& cfg = Settings::Get();
 		if (!cfg.playerVictory && !cfg.followerVictory && !cfg.npcVictory) return;
 
-		const auto& followers = CollectFollowers();
+		const auto followers = CollectFollowers();
 		bool followerInCombat = false;
-		if (cfg.followerVictory) {
+		for (const auto& handle : followers) {
+			if (auto* f = handle.get(); f && f->IsInCombat()) {
+				followerInCombat = true;
+				break;
+			}
+		}
+
+		// Group combat: any hostile actor near the player fighting the player's
+		// party (player, followers, or allied NPCs) arms the victory check.
+		auto* processLists = RE::ProcessLists::GetSingleton();
+		std::vector<RE::Actor*> nearby{};
+		const float sqRadius = cfg.enemySearchRadius * cfg.enemySearchRadius;
+		const auto origin = player->GetPosition();
+		if (processLists) {
+			nearby.reserve(96);
+			for (auto& handle : processLists->highActorHandles) {
+				auto* actor = handle.get().get();
+				if (!actor || actor == player || actor->IsDead() || actor->IsDisabled()) continue;
+				if (actor->GetPosition().GetSquaredDistance(origin) > sqRadius) continue;
+				nearby.push_back(actor);
+			}
+		}
+
+		const auto hostileToParty = [&](RE::Actor* a_actor) {
+			if (a_actor->IsHostileToActor(player)) return true;
 			for (const auto& handle : followers) {
-				if (auto* f = handle.get(); f && f->IsInCombat()) {
-					followerInCombat = true;
-					break;
+				if (auto* f = handle.get(); f && a_actor->IsHostileToActor(f)) return true;
+			}
+			return false;
+		};
+
+		std::vector<RE::Actor*> activeHostiles{};
+		bool npcPartyInCombat = false;
+		for (auto* actor : nearby) {
+			if (!actor->IsInCombat() || !hostileToParty(actor)) continue;
+			activeHostiles.push_back(actor);
+			if (auto* target = actor->GetActorRuntimeData().currentCombatTarget.get()) {
+				if (target != player && !target->IsPlayerTeammate() &&
+					!target->IsHostileToActor(player) && !target->IsDead()) {
+					lastAllyCombatant = RE::NiPointer<RE::Actor>{ target };
+					if (sink) target->AddAnimationGraphEventSink(sink);
+					npcPartyInCombat = true;
 				}
 			}
 		}
+
 		const bool playerInCombat = player->IsInCombat();
-		if (playerInCombat && cfg.playerVictory) {
-			if (!wasInCombat) {
+		const bool partyInCombat = (cfg.playerVictory && playerInCombat) ||
+		                           (cfg.followerVictory && followerInCombat) ||
+		                           (cfg.npcVictory && npcPartyInCombat) ||
+		                           (!activeHostiles.empty() && (cfg.playerVictory || cfg.followerVictory));
+
+		if (partyInCombat) {
+			if (!victoryArmed) {
 				BeginEncounter(player);
 				victoryArmed = true;
-				followerVictoryArmed = false;
 			}
 			combatEndTimer = 0.0f;
-		} else if (followerInCombat && cfg.followerVictory) {
-			if (!followerWasInCombat) {
-				BeginEncounter(player);
-				followerVictoryArmed = true;
-				victoryArmed = false;
-			}
-			followerCombatEndTimer = 0.0f;
-		} else if (victoryArmed && cfg.playerVictory) {
+		} else if (victoryArmed) {
 			TrackDeaths(player);
 			combatEndTimer += a_delta;
-			const bool cleared = roster.empty() && !player->GetActorRuntimeData().currentCombatTarget.get();
+			const bool cleared = roster.empty() && activeHostiles.empty() &&
+				!player->GetActorRuntimeData().currentCombatTarget.get();
 			if (cleared && combatEndTimer >= cfg.victoryDelay && killCount >= cfg.minKills) {
-				StartShowcase(player, false);
+				RE::Actor* winnerActor = nullptr;
+				if (cfg.playerVictory && !player->IsDead()) winnerActor = player;
+				else if (cfg.followerVictory && lastFollowerKiller.get() && !lastFollowerKiller.get()->IsDead())
+					winnerActor = lastFollowerKiller.get();
+				else if (cfg.npcVictory && lastAllyCombatant.get() && !lastAllyCombatant.get()->IsDead())
+					winnerActor = lastAllyCombatant.get();
+				if (winnerActor) StartShowcase(winnerActor, winnerActor != player);
 			} else if (combatEndTimer > 30.0f) {
 				victoryArmed = false;
 			}
-		} else if (followerVictoryArmed && cfg.followerVictory) {
-			TrackDeaths(player);
-			followerCombatEndTimer += a_delta;
-			const bool cleared = roster.empty();
-			if (cleared && followerCombatEndTimer >= cfg.victoryDelay &&
-				followerKillCount >= cfg.minKills && lastFollowerKiller.get() &&
-				!lastFollowerKiller.get()->IsDead()) {
-				StartShowcase(lastFollowerKiller.get(), false);
-			} else if (followerCombatEndTimer > 30.0f) {
-				followerVictoryArmed = false;
-			}
 		}
-		wasInCombat = playerInCombat;
-		followerWasInCombat = followerInCombat;
 	}
 
 	void Showcase::OnCameraUpdate(float)

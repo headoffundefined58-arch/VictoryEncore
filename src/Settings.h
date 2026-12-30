@@ -14,8 +14,10 @@ namespace VE
 		bool                     addPartners{ true };
 		std::vector<std::string> dancePartners{};
 		std::string              menuLanguage{};
-		float                    musicVolume{ 0.85f };
+		int                      musicVolumePct{ 85 }; // 0..100, step 5 via numpad +/- (hidden from menu)
 		int                      danceToken{ 0 }; // 0 = random LDA:R song
+
+		[[nodiscard]] float VolumeRatio() const noexcept { return static_cast<float>(musicVolumePct) / 100.0f; }
 
 		// Engine parameters (INI).
 		float       victoryDelay{ 1.2f };

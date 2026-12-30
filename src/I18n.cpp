@@ -29,11 +29,10 @@ namespace
 		"Enable NPC Victory Showcase",
 		"Add Dance Partners",
 		"No followers in your party",
-		"LDA:R Song List",
+		"Dances & Music",
 		"Stop Preview",
-		"Finisher Highlight in Intro",
 		"Volume",
-		"Manual Camera Return Delay",
+		"Restore Idle Standby Camera",
 	};
 
 	std::vector<std::string> g_languages{};

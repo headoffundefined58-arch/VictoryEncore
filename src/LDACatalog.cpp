@@ -156,6 +156,10 @@ namespace VE
 			song.facialFile = Str(manifest, "facialTimeline");
 			song.danceFemale = Str(manifest, "danceFemale");
 			song.danceMale = Str(manifest, "danceMale");
+			song.oarSubmod = Str(manifest, "oarSubmod");
+			if (song.oarSubmod.empty()) {
+				song.oarSubmod = "DS_" + std::to_string(song.token);
+			}
 			if (song.token <= 0 || song.duration <= 1.0f || song.musicFile.empty()) {
 				continue;
 			}

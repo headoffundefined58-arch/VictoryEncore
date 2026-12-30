@@ -28,6 +28,7 @@ set(SOURCES
     src/LDAAudio.cpp
     src/LDACamera.cpp
     src/LDAFacial.cpp
+    src/LDAAnimationClock.cpp
     src/MusicAnalyzer.cpp
     src/I18n.cpp
     src/SMFMenu.cpp

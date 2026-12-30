@@ -17,7 +17,6 @@ namespace VE
 			NoFollowers,
 			SongList,
 			StopPreview,
-			FinisherPriority,
 			Volume,
 			ManualCameraIdle,
 			Count

@@ -66,6 +66,7 @@ namespace VE
 		std::string facialFile{};  // relative to folder (empty if none)
 		std::string danceFemale{};
 		std::string danceMale{};
+		std::string oarSubmod{};   // OAR replacement submod name (DS_<token>)
 
 		[[nodiscard]] bool HasCamera() const noexcept { return !cameraFile.empty(); }
 		[[nodiscard]] bool HasFacial() const noexcept { return !facialFile.empty(); }

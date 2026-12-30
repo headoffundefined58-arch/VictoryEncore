@@ -1,0 +1,294 @@
+#include "PCH.h"
+
+#include "LDAAnimationClock.h"
+#include "Platform.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace
+{
+	using namespace VE;
+
+	// Address Library IDs for hkbClipGenerator's vftable (LDA:R verified across
+	// SE 1.5.97 / AE 1.6.640 / AE 1.6.1170).
+	constexpr REL::VariantID kClipVTable{ 278766, 226785, 0x17a5bd8 };
+	constexpr std::size_t kUpdateSlot = 5;
+	constexpr std::size_t kDeactivateSlot = 7;
+	constexpr std::size_t kGenerateSlot = 0x17;
+
+	// CommonLibSSE-NG v3.6.0's hkbClipGenerator predates cropStartAmountLocalTime.
+	// Use the verified runtime offsets from LDA:R's vendored CommonLib instead.
+	constexpr std::size_t kOffPlaybackSpeed = 0x064;
+	constexpr std::size_t kOffUserControlledFraction = 0x06C;
+	constexpr std::size_t kOffMode = 0x072;
+	constexpr std::size_t kOffAnimationControl = 0x088;
+	constexpr std::size_t kOffLocalTime = 0x0F0;
+	constexpr std::size_t kOffTime = 0x0F4;
+	constexpr std::size_t kCtrlOffLocalTime = 0x010;
+	constexpr std::size_t kCtrlOffBinding = 0x038;
+	constexpr std::size_t kBindOffAnimation = 0x018;
+	constexpr std::size_t kAnimOffDuration = 0x014;
+	constexpr std::uint8_t kModeUserControlled = 2;
+
+	using ClipUpdateFn = void (*)(RE::hkbClipGenerator*, const RE::hkbContext&, float);
+	using ClipDeactivateFn = void (*)(RE::hkbClipGenerator*, const RE::hkbContext&);
+	using ClipGenerateFn = void (*)(RE::hkbClipGenerator*, const RE::hkbContext&, const void**, void*, float);
+
+	float ReadF32(const void* a_ptr, std::size_t a_off) noexcept
+	{
+		float v = 0.0f;
+		std::memcpy(&v, static_cast<const std::byte*>(a_ptr) + a_off, sizeof(v));
+		return v;
+	}
+
+	void WriteF32(void* a_ptr, std::size_t a_off, float a_value) noexcept
+	{
+		std::memcpy(static_cast<std::byte*>(a_ptr) + a_off, &a_value, sizeof(a_value));
+	}
+
+	void* ReadPtr(const void* a_ptr, std::size_t a_off) noexcept
+	{
+		void* v = nullptr;
+		std::memcpy(&v, static_cast<const std::byte*>(a_ptr) + a_off, sizeof(v));
+		return v;
+	}
+
+	void WriteU8(void* a_ptr, std::size_t a_off, std::uint8_t a_value) noexcept
+	{
+		std::memcpy(static_cast<std::byte*>(a_ptr) + a_off, &a_value, sizeof(a_value));
+	}
+
+	struct SavedClip
+	{
+		std::uint64_t epoch{ 0 };
+		float playbackSpeed{ 0.0f };
+		float fraction{ 0.0f };
+		float localTime{ 0.0f };
+		float time{ 0.0f };
+		float controlLocalTime{ 0.0f };
+		std::uint8_t mode{ 0 };
+		void* control{ nullptr };
+	};
+
+	struct Playback
+	{
+		std::uint64_t epoch{ 0 };
+		std::unordered_set<const void*> characters{};
+		std::string submod{};
+		double duration{ 0.0 };
+		double seconds{ 0.0 };
+	};
+
+	OAR_API::Animations::IAnimationsInterface* g_oar{ nullptr };
+	std::atomic<std::uint64_t> g_epoch{ 0 };
+	std::atomic<bool> g_active{ false };
+	std::mutex g_lock{};
+	Playback g_playback{};
+	std::unordered_map<RE::hkbClipGenerator*, SavedClip> g_clips{};
+
+	ClipUpdateFn g_originalUpdate{ nullptr };
+	ClipDeactivateFn g_originalDeactivate{ nullptr };
+	ClipGenerateFn g_originalGenerate{ nullptr };
+
+	bool IsDanceMod(const char* a_name) noexcept
+	{
+		if (!a_name) return false;
+		const std::string_view name(a_name);
+		return name == "LDA:R" || name == "Let's Dance Again: Reprise" || name == "Dance Studio";
+	}
+
+	void RestoreClip(RE::hkbClipGenerator* a_clip, const SavedClip& a_saved) noexcept
+	{
+		if (a_saved.control && ReadPtr(a_clip, kOffAnimationControl) != a_saved.control) return;
+		WriteF32(a_clip, kOffPlaybackSpeed, a_saved.playbackSpeed);
+		WriteF32(a_clip, kOffUserControlledFraction, a_saved.fraction);
+		WriteF32(a_clip, kOffLocalTime, a_saved.localTime);
+		WriteF32(a_clip, kOffTime, a_saved.time);
+		WriteU8(a_clip, kOffMode, a_saved.mode);
+		if (a_saved.control) {
+			WriteF32(a_saved.control, kCtrlOffLocalTime, a_saved.controlLocalTime);
+		}
+	}
+
+	Playback Snapshot() noexcept
+	{
+		std::scoped_lock lock(g_lock);
+		return g_playback;
+	}
+
+	bool ClockClip(RE::hkbClipGenerator* a_clip, const RE::hkbContext& a_context)
+	{
+		if (!g_active.load(std::memory_order_acquire) || !g_oar || !a_clip) return false;
+		const auto p = Snapshot();
+		if (p.epoch == 0 || p.epoch != g_epoch.load(std::memory_order_acquire)) return false;
+		if (!p.characters.contains(a_context.character)) return false;
+
+		const auto info = g_oar->GetCurrentReplacementAnimationInfo(a_clip);
+		if (!IsDanceMod(info.modName.c_str()) ||
+			std::string_view(info.subModName.c_str()) != std::string_view(p.submod)) return false;
+
+		const void* control = ReadPtr(a_clip, kOffAnimationControl);
+		const void* binding = control ? ReadPtr(control, kCtrlOffBinding) : nullptr;
+		const void* animation = binding ? ReadPtr(binding, kBindOffAnimation) : nullptr;
+		const float duration = animation ? ReadF32(animation, kAnimOffDuration) : 0.0f;
+		if (!animation || !std::isfinite(duration) || duration <= 0.0f ||
+			std::abs(duration - static_cast<float>(p.duration)) > 0.005f) {
+			return false;
+		}
+
+		std::scoped_lock lock(g_lock);
+		if (p.epoch != g_epoch.load(std::memory_order_acquire)) return false;
+		auto it = g_clips.find(a_clip);
+		if (it == g_clips.end()) {
+			if (g_clips.size() >= 32) return false;
+			auto mode = std::uint8_t{};
+			std::memcpy(&mode, static_cast<const std::byte*>(a_clip) + kOffMode, 1);
+			SavedClip saved;
+			saved.epoch = p.epoch;
+			saved.playbackSpeed = ReadF32(a_clip, kOffPlaybackSpeed);
+			saved.fraction = ReadF32(a_clip, kOffUserControlledFraction);
+			saved.localTime = ReadF32(a_clip, kOffLocalTime);
+			saved.time = ReadF32(a_clip, kOffTime);
+			saved.mode = mode;
+			saved.control = const_cast<void*>(control);
+			saved.controlLocalTime = control ? ReadF32(control, kCtrlOffLocalTime) : 0.0f;
+			it = g_clips.emplace(a_clip, saved).first;
+			spdlog::info("[VictoryEncore] OAR dance clip clocked: submod={} duration={:.3f}s",
+				p.submod, duration);
+		} else if (it->second.epoch != p.epoch || it->second.control != control) {
+			RestoreClip(a_clip, it->second);
+			g_clips.erase(it);
+			return false;
+		}
+
+		const float time = static_cast<float>(std::clamp(p.seconds, 0.0, std::max(0.0, p.duration - 0.00001)));
+		WriteU8(a_clip, kOffMode, kModeUserControlled);
+		WriteF32(a_clip, kOffPlaybackSpeed, 0.0f);
+		WriteF32(a_clip, kOffUserControlledFraction, time / duration);
+		WriteF32(a_clip, kOffLocalTime, time);
+		WriteF32(a_clip, kOffTime, time);
+		if (control) {
+			WriteF32(control, kCtrlOffLocalTime, time);
+		}
+		return true;
+	}
+
+	void UpdateThunk(RE::hkbClipGenerator* a_clip, const RE::hkbContext& a_context, float a_dt)
+	{
+		if (!g_originalUpdate) return;
+		try { ClockClip(a_clip, a_context); } catch (...) {}
+		g_originalUpdate(a_clip, a_context, a_dt);
+		try { ClockClip(a_clip, a_context); } catch (...) {}
+	}
+
+	void DeactivateThunk(RE::hkbClipGenerator* a_clip, const RE::hkbContext& a_context)
+	{
+		if (!g_originalDeactivate) return;
+		try {
+			std::scoped_lock lock(g_lock);
+			if (auto it = g_clips.find(a_clip); it != g_clips.end()) {
+				RestoreClip(a_clip, it->second);
+				g_clips.erase(it);
+			}
+		} catch (...) {}
+		g_originalDeactivate(a_clip, a_context);
+	}
+
+	void GenerateThunk(RE::hkbClipGenerator* a_clip, const RE::hkbContext& a_context,
+		const void** a_children, void* a_output, float a_offset)
+	{
+		if (!g_originalGenerate) return;
+		try { ClockClip(a_clip, a_context); } catch (...) {}
+		g_originalGenerate(a_clip, a_context, a_children, a_output, a_offset);
+	}
+}
+
+namespace VE
+{
+	LDAAnimationClock& LDAAnimationClock::Get()
+	{
+		static LDAAnimationClock instance;
+		return instance;
+	}
+
+	void LDAAnimationClock::SetOAR(OAR_API::Animations::IAnimationsInterface* a_oar) noexcept
+	{
+		g_oar = a_oar;
+	}
+
+	bool LDAAnimationClock::Install()
+	{
+		if (g_originalUpdate && g_originalDeactivate && g_originalGenerate) return true;
+		if (!g_oar) {
+			spdlog::warn("[VictoryEncore] OAR Animations API unavailable; dance clock not installed");
+			return false;
+		}
+		REL::Relocation<std::uintptr_t> table{ kClipVTable };
+		auto** vtable = reinterpret_cast<void**>(table.address());
+		if (!vtable) return false;
+
+		void* origUpdate = nullptr;
+		void* origDeactivate = nullptr;
+		void* origGenerate = nullptr;
+		if (!Platform::PatchSlot(&vtable[kUpdateSlot], reinterpret_cast<void*>(&UpdateThunk), origUpdate) ||
+			!Platform::PatchSlot(&vtable[kDeactivateSlot], reinterpret_cast<void*>(&DeactivateThunk), origDeactivate) ||
+			!Platform::PatchSlot(&vtable[kGenerateSlot], reinterpret_cast<void*>(&GenerateThunk), origGenerate)) {
+			spdlog::error("[VictoryEncore] failed to hook hkbClipGenerator vtable");
+			return false;
+		}
+		g_originalUpdate = reinterpret_cast<ClipUpdateFn>(origUpdate);
+		g_originalDeactivate = reinterpret_cast<ClipDeactivateFn>(origDeactivate);
+		g_originalGenerate = reinterpret_cast<ClipGenerateFn>(origGenerate);
+		spdlog::info("[VictoryEncore] OAR dance clock installed (hkbClipGenerator Update/Deactivate/Generate)");
+		return true;
+	}
+
+	void LDAAnimationClock::Start(std::uint64_t a_epoch, std::vector<const void*> a_characters,
+		std::string a_submod, double a_duration)
+	{
+		Stop();
+		{
+			std::scoped_lock lock(g_lock);
+			g_playback.epoch = a_epoch;
+			g_playback.characters = std::unordered_set<const void*>(a_characters.begin(), a_characters.end());
+			g_playback.submod = std::move(a_submod);
+			g_playback.duration = a_duration;
+			g_playback.seconds = 0.0;
+		}
+		g_epoch.store(a_epoch, std::memory_order_release);
+		g_active.store(true, std::memory_order_release);
+	}
+
+	void LDAAnimationClock::SetSeconds(double a_seconds)
+	{
+		std::scoped_lock lock(g_lock);
+		g_playback.seconds = a_seconds;
+	}
+
+	void LDAAnimationClock::Stop()
+	{
+		g_active.store(false, std::memory_order_release);
+		const auto epoch = g_epoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+		std::scoped_lock lock(g_lock);
+		for (auto& [clip, saved] : g_clips) {
+			if (saved.epoch != epoch) {
+				try { RestoreClip(clip, saved); } catch (...) {}
+			}
+		}
+		g_clips.clear();
+		g_playback = Playback{};
+	}
+
+	bool LDAAnimationClock::Active() const noexcept
+	{
+		return g_active.load(std::memory_order_acquire);
+	}
+}

@@ -2,8 +2,10 @@
 
 #include "LDACatalog.h"
 #include "MusicAnalyzer.h"
+#include "OARAnimations.h"
 #include "Settings.h"
 
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -61,18 +63,14 @@ namespace VE
 		float                                introEnd{ 0.0f };
 		float                                songDuration{ 0.0f };
 
-		bool                                 wasInCombat{ false };
-		bool                                 followerWasInCombat{ false };
 		bool                                 victoryArmed{ false };
-		bool                                 followerVictoryArmed{ false };
 		float                                combatEndTimer{ 0.0f };
-		float                                followerCombatEndTimer{ 0.0f };
 		int                                  killCount{ 0 };
-		int                                  followerKillCount{ 0 };
 		std::vector<RE::NiPointer<RE::Actor>> roster{};
 		std::vector<CapturedAction>          captured{};
 		RE::NiPointer<RE::Actor>             lastVictim{};
 		RE::NiPointer<RE::Actor>             lastFollowerKiller{};
+		RE::NiPointer<RE::Actor>             lastAllyCombatant{};
 
 		bool                                 npcMode{ false };
 		RE::NiPointer<RE::Actor>             winner{};
@@ -104,12 +102,15 @@ namespace VE
 		RE::TESFaction*                      stagePerformerFaction{ nullptr };
 		RE::TESFaction*                      currentFollowerFaction{ nullptr };
 		RE::BGSKeyword*                      humanoidKeyword{ nullptr };
+		OAR_API::Animations::IAnimationsInterface* oarAnimations{ nullptr };
+		std::uint64_t                        danceEpoch{ 0 };
 		float                                danceReapplyTimer{ 0.0f };
 		int                                  danceReapplyLeft{ 0 };
 
 		bool                                 spaceWasDown{ false };
 		bool                                 volPlusWasDown{ false };
 		bool                                 volMinusWasDown{ false };
+		float                                volumeHoldTimer{ 0.0f };
 
 		AnimEventSink*                       sink{ nullptr };
 		DeathEventSink*                      deathSink{ nullptr };
@@ -122,6 +123,7 @@ namespace VE
 		void LoadKillmoveTable();
 		void ResolveForms();
 		[[nodiscard]] bool IsHumanoid(RE::Actor* a_actor) const;
+		[[nodiscard]] static const void* CharacterInstance(RE::Actor* a_actor);
 		[[nodiscard]] std::vector<RE::NiPointer<RE::Actor>> CollectFollowers() const;
 		void BeginEncounter(RE::Actor* a_actor);
 		void TrackDeaths(RE::Actor* a_actor);
@@ -133,8 +135,8 @@ namespace VE
 		void ClearStagePerformers();
 		void StartFadeOut();
 		void Abort();
-		void HandleHotkeys();
-		void ApplyVolumeDelta(float a_delta);
+		void HandleHotkeys(float a_delta);
+		void ApplyVolumeDelta(int a_step);
 		void TriggerLDADance(int a_token);
 		void ClearLDADance();
 		void IntroCamera(RE::Actor* a_target, float a_montageTime);
