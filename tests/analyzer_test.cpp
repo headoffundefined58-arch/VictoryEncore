@@ -162,7 +162,7 @@ namespace
 			// Soft fade at section borders (except transitions) to avoid clicks.
 			for (std::size_t i = b0; i < b1 && i < buf.size(); ++i) {
 				const float t = static_cast<float>(i - b0) / a_rate;
-				const float env = std::min(1.0f, t / 0.015f,
+				const float env = std::min(std::min(1.0f, t / 0.015f),
 					std::max(0.0f, dur - t) / 0.015f);
 				buf[i] = std::tanh(buf[i] * 1.1f) * env;
 			}
