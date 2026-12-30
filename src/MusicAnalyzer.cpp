@@ -486,8 +486,12 @@ namespace VE
 		const float peakV = *std::max_element(presence.begin(), presence.end());
 		const float peakO = *std::max_element(onsets.begin(), onsets.end());
 #ifdef VE_STANDALONE_ANALYZER
-		std::printf("[peaks] %s E=%.6f V=%.6f O=%.6f F=%.6f\n",
-			a_name.c_str(), peakE, peakV, peakO, peakF);
+		std::printf("[peaks] %s E=%.6f V=%.6f O=%.6f F=%.6f | norm E=%.3f V=%.3f O=%.3f B=%.3f\n",
+			a_name.c_str(), peakE, peakV, peakO, peakF,
+			*std::max_element(eNorm.begin(), eNorm.end()),
+			*std::max_element(vNorm.begin(), vNorm.end()),
+			*std::max_element(oNorm.begin(), oNorm.end()),
+			*std::max_element(bNorm.begin(), bNorm.end()));
 #endif
 		spdlog::info("[VictoryEncore] feature peaks '{}': E={:.6f} V={:.6f} O={:.6f} F={:.6f}",
 			a_name.c_str(), peakE, peakV, peakO, peakF);
