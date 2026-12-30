@@ -187,7 +187,8 @@ namespace
 		if (a_values.empty()) {
 			return 0.0f;
 		}
-		const auto clamped = std::clamp(a_pct, 0.0f, 1.0f);
+		// Callers pass 0..100 percentages.
+		const auto clamped = std::clamp(a_pct / 100.0f, 0.0f, 1.0f);
 		const auto idx = static_cast<std::size_t>(clamped * (a_values.size() - 1));
 		std::nth_element(a_values.begin(), a_values.begin() + idx, a_values.end());
 		return a_values[idx];
@@ -485,16 +486,6 @@ namespace VE
 		const float peakE = *std::max_element(energy.begin(), energy.end());
 		const float peakV = *std::max_element(presence.begin(), presence.end());
 		const float peakO = *std::max_element(onsets.begin(), onsets.end());
-#ifdef VE_STANDALONE_ANALYZER
-		std::printf("[peaks] %s E=%.6f V=%.6f O=%.6f F=%.6f | norm E=%.3f V=%.3f O=%.3f B=%.3f\n",
-			a_name.c_str(), peakE, peakV, peakO, peakF,
-			*std::max_element(eNorm.begin(), eNorm.end()),
-			*std::max_element(vNorm.begin(), vNorm.end()),
-			*std::max_element(oNorm.begin(), oNorm.end()),
-			*std::max_element(bNorm.begin(), bNorm.end()));
-#endif
-		spdlog::info("[VictoryEncore] feature peaks '{}': E={:.6f} V={:.6f} O={:.6f} F={:.6f}",
-			a_name.c_str(), peakE, peakV, peakO, peakF);
 		if (peakE <= 1e-5f || peakV <= 1e-6f || peakO <= 1e-6f || peakF <= 1e-5f) {
 			spdlog::warn("[VictoryEncore] silent or featureless WAV: '{}'", a_name.c_str());
 			return out;
