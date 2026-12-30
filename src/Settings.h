@@ -1,12 +1,23 @@
 #pragma once
 
+#include <array>
 #include <string>
 #include <vector>
 
 namespace VE
 {
+	struct DancerOffset
+	{
+		float x{ 0.0f };
+		float y{ 0.0f };
+		float angle{ 0.0f };
+	};
+
 	struct Settings
 	{
+		static constexpr std::size_t kMaxDancerSlots = 10;
+		static constexpr std::size_t kFormationSlots = 4;
+
 		// User-facing switches (SMF menu, auto-saved).
 		bool                     playerVictory{ true };
 		bool                     followerVictory{ true };
@@ -15,7 +26,19 @@ namespace VE
 		std::vector<std::string> dancePartners{};
 		std::string              menuLanguage{};
 		int                      musicVolumePct{ 85 }; // 0..100, step 5 via numpad +/- (hidden from menu)
-		int                      danceToken{ 0 }; // 0 = random LDA:R song
+		int                      danceToken{ 0 };      // 0 = random Goroshi song
+
+		// Goroshi troupe / stage settings (SMF menu).
+		int                                         maxDancers{ 5 };
+		bool                                        unequipWeapons{ true };
+		bool                                        unequipShield{ true };
+		bool                                        useTCL{ false };
+		bool                                        toggleAI{ true };
+		bool                                        toggleMenus{ false };
+		bool                                        toggleNotifications{ false };
+		std::array<DancerOffset, kMaxDancerSlots>   formation{};
+		std::array<std::array<DancerOffset, kMaxDancerSlots>, kFormationSlots> savedFormations{};
+		int                                         formationSlot{ 0 };
 
 		[[nodiscard]] float VolumeRatio() const noexcept { return static_cast<float>(musicVolumePct) / 100.0f; }
 
@@ -26,6 +49,7 @@ namespace VE
 		float       killSegmentDuration{ 2.2f };
 		bool        finisherPriority{ true };
 		bool        useCorpseTarget{ false };
+		float       introReplaySeconds{ 6.0f };
 		float       manualCameraIdleTimeout{ 4.0f };
 		float       cameraOrbitSpeed{ 18.0f };
 		std::string ldaRoot{

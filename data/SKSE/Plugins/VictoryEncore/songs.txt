@@ -1,0 +1,112 @@
+# stem|soundEditorID|title|duration|ldaEvents
+12fan|xSound12fanclub|12fanclub|161.11|lda101,lda102
+12SiChunghah|xSound12SiChunghah|12SiChunghah|85.69|lda2034
+30sexy|xSound30sexy|30 sexy|163.53|lda594
+Addiction|xSoundAddiction|[A]ddiction|214.75|lda593
+AlanWaker|xSoundAlanWaker|Alan Waker Faded|166.82|lda592
+ApplePie|xSoundApplePie|Apple Pie|138.94|lda591
+Automatic|xSoundAutomatic|Automatic|301.56|lda2003
+Baam|xSoundBaam|Baam|101.73|lda2027
+Baji|xSoundBaji|Baji|172.71|lda023
+BBoomBBoomMOMOLAND|xSoundBBoomBBoomMOMOLAND|BBoomBBoomMOMOLAND|152.21|lda2035
+BreakEven|xSoundBreakEven|Break Even|279.05|lda003
+Breeze|xSoundBreeze|Breeze|262.02|lda207,lda208,lda209
+Cantarella|xSoundCantarella|Cantarella|242.09|lda105,lda106
+CatFeet|xSoundCatFeet|Cat Feet|118.16|lda582
+ChainedUp|xSoundChainedUp|Chained up|211.80|lda2004
+ColdWater|xSoundColdWater|Cold Water|179.85|lda537
+Crying|xSoundCrying|Crying|204.74|lda544,lda545,lda546,lda547
+Dameyo|xSoundDameyo|Dameyo|109.62|lda575
+DanceTheNightAway|xSoundDanceTheNightAway|DanceTheNightAway|70.53|lda2039
+DarkSeaAdventure|xSoundDarkSeaAdventure|Dark Sea Adventure|159.10|lda538
+DayBreak|xSoundDayBreak|Day Break|120.96|lda018
+Dee|xSoundDee|Dee|250.15|lda567,lda568
+Distortedprincess|xSoundDistortedprincess|Distorted Princess|61.70|lda562,lda563
+DNA|xSoundDNA|DNA|95.58|lda590
+EazyDance|xSoundEazyDance|Eazy Dance|276.70|lda016
+Excuseme|xSoundExcuseme|Excuse me|90.81|lda589
+FadeAwayToInvisibleBlack|xSoundFadeAwayToInvisibleBlack|Fade away to invisible black|94.08|lda2005
+FancyTWICE|xSoundFancyTWICE|FancyTWICE|97.97|lda2037
+Firmeye|xSoundFirmeye|Firm Eye|208.21|lda574
+FollowTheLeader|xSoundFollowTheLeader|Follow the Leader|249.02|lda539
+FreelyTomorrow|xSoundFreelyTomorrow|Freely Tomorrow|132.05|lda008
+GetUpAndMove|xSoundGetUpAndMove|Get Up & Move|221.87|lda001
+GiDaeHae|xSoundGiDaeHae|GiDaeHae|203.82|lda2042
+Girls|xSoundGirls|Girls|269.98|lda004
+Glide|xSoundGlide|Glide|150.89|lda007
+GoodLuck|xSoundGoodLuck|Good luck|77.66|lda2001
+HaruHaru|xSoundHaruHaru|Haru Haru|256.45|lda020
+HeartOfMarionette|xSoundHeartOfTheMarionette|Heart Of The Marionette|136.40|lda021
+Henry143|xSoundHenry143|Henry 143|210.32|lda548,lda549
+Honey|xSoundHoney|Honey|199.68|lda601,lda602,lda603,lda604,lda605,lda606,lda607
+HotelMoonside|xSoundHotelMoonside|Hotel Moonside|218.79|lda2006
+IamSoHotMOMOLAND|xSoundIamSoHotMOMOLAND|IamSoHotMOMOLAND|95.24|lda2036
+IFantasy|xSoundIFantasy|I = Fantasy|140.62|lda019
+Itsmyway|xSoundItsmyway|Its my way|204.12|lda588
+JadeSmoke|xSoundJadeSmoke|Jade smoke|139.95|lda2007
+Jagger|xSoundJagger|Moves Like Jagger|221.46|lda009
+JingZhong|xSoundjingzhong|Jingzhongbaoguo|143.47|lda022
+JustDance|xSoundJustDance|Just Dance|110.54|lda002
+KimagureMercy|xSoundKimagureMercy|Kimagure Mercy|205.11|lda2008,lda2009,lda2010,lda2011,lda2012
+Kokoro|xSoundKokoro|Kokoro|96.27|lda015
+Lianqi|xSoundlianqi|Lianqi|223.26|lda103,lda104
+LikeACatAOA|xSoundLikeACatAOA|LikeACatAOA|60.94|lda2032
+Lipsaremovin|xSoundLipsaremovin|Lips are Movin|113.57|lda561
+LittleApple|xSoundLittleApple|Little Apple|116.42|lda587
+LoveMeIfYouCan|xSoundLoveMeIfYouCan|Love me if you can|171.35|lda554
+LuvApink|xSoundLuvApink|LuvApink|126.31|lda2033
+LUVORATORRRRRY|xSoundLUVORATORRRRRY|LUVORATORRRRRY|149.00|lda586
+MadLovers|xSoundMadLovers|Mad Lovers|175.80|lda540
+MakesYouaFighter|xSoundMakesYouaFighter|Makes You a Fighter|185.42|lda585
+MammaMia|xSoundMammaMia|Mamma Mia|216.26|lda541
+MarineDreamin|xSoundMarineDream|Marine Dreamin|214.02|lda542
+Marionette|xSoundMarionette|Marionette|215.89|lda543
+MASAYUME_CHASING|xSoundMASAYUME_CHASING|MASAYUME CHASING|247.85|lda584
+MaskedBitch|xSoundMaskedBitch|Masked Bitch|119.95|lda012
+Meisou|xSoundMeisouMind|Meisou Mind|93.88|lda204,lda205,lda206
+MozaicRoll|xSoundMozaicRoll|Mozaic Roll|373.30|lda014
+NewThang|xSoundNewThang|New Thang|92.52|lda581
+Night|xSoundNight|Night|196.61|lda301,lda302,lda303,lda304
+No9|xSoundNo9|Number Nine|230.01|lda550,lda551
+OhMyJuliet|xSoundOhMyJuliet|Oh My Juliet!|96.27|lda2013,lda2014,lda2015
+OneRedLeaf|xSoundOneRedLeaf|One Red Leaf|138.77|lda013
+OneTwoThree|xSoundOneTwoThree|OneTwoThree|266.86|lda901,lda902,lda903,lda904,lda905,lda906,lda907,lda908,lda909,lda910
+OuttaYourMind|xSoundOuttaYourMind|Outta Your Mind|258.22|lda011
+OverTheMoon|xSoundOverTheMoon|Over The Moon|232.61|lda580
+Paradise|xSoundParadise|Paradise|186.53|lda570
+Perfume|xSoundPerfume|Perfume|237.94|lda201,lda202,lda203
+PoleDance|xSoundPoleDance|DOA Pole Dance|216.06|lda027
+Polesancesexy|xSoundPolesancesexy|Pole Dance Sexy|253.68|lda564
+PopstarKDA|xSoundPopstarKDA|PopstarKDA|190.29|lda2031
+RedFlavor|xSoundRedFlavor|RedFlavor|193.49|lda2041
+Rihanna|xSoundRihanna|Rihanna|136.75|lda017
+Rough|xSoundRough|Rough|81.77|lda559
+Rundevilrun|xSoundRundevilrun|Run Devil Run|206.85|lda006
+Sarara|xSoundSarara|Sasa no ha sarara|137.56|lda024
+SC|xSoundSmoothCriminal|SC|209.57|lda401,lda402,lda403,lda404,lda405
+Scream|xSoundScream|Scream|285.60|lda005
+Seve|xSoundSeve|Seve|207.34|lda571
+ShakiraDance|xSoundShakiraDance|Shakira Dance|194.90|lda579
+ShapeOfYou|xSoundShapeOfYou|Shape Of You|173.53|lda578
+Shininfuturemix|xSoundShininfuturemix|Shin'in future Mix|194.56|lda566
+SM|xSoundSM|S&M|182.27|lda010
+Spring|xSoundSpring|Spring|273.45|lda565
+StarrySky|xSoundStarrySky|Starry Sky|199.17|lda577
+Step|xSoundstep|step|209.57|lda2028,lda2029,lda2030
+Sting|xSoundSting|Sting|77.14|lda560
+TakinBackMyLove|xSoundTakinBackMyLove|Takin' Back My Love|231.50|lda2016,lda2017
+Tellme|xSoundTellme|Tell Me|107.53|lda025
+Thriller|xSoundThriller|Thriller|170.69|lda2018,lda2019,lda2020,lda2021,lda2022,lda2023,lda2024
+Timber|xSoundTimber|Timber|295.51|lda558
+TOXIC|xSoundTOXIC|TOXIC|210.69|lda576
+TTTWICE|xSoundTTTWICE|TTTWICE|92.55|lda2038
+TWICEFeelSpecial|xSoundTWICEFeelSpecial|TWICEFeelSpecial|111.19|lda2040
+TwinkleTwinkle|xSoundTwinkleTwinkle|Twinkle Twinkle|276.46|lda552,lda553
+UnknownMotherGoose|xSoundUnknownMotherGoose|Unknown Mother Goose|216.26|lda2002
+UrStyle|xSoundUrStyle|Ur-Style|234.18|lda2025
+Wave|xSoundWave3Dancer|Wave|195.82|lda555,lda556,lda557
+WeiFengTang|xSoundIfYouDoDo|WeiFengTang|226.65|lda026
+WiggleWiggle|xSoundWiggleWiggle|WiggleWiggle|202.63|lda2043,lda2044
+WinterHasGone|xSoundWinterHasGone|Winter has gone, spring is coming|130.87|lda2026
+Youresoclassic|xSoundYouresoclassic|You're so Classic|181.25|lda572,lda573
+Yushusmoke|xSoundYushusmoke|Yushu Smoke|206.97|lda569

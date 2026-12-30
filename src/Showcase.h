@@ -1,8 +1,7 @@
 #pragma once
 
-#include "LDACatalog.h"
-#include "MusicAnalyzer.h"
-#include "OARAnimations.h"
+#include "GoroshiCatalog.h"
+#include "LDACamera.h"
 #include "Settings.h"
 
 #include <cstdint>
@@ -23,6 +22,7 @@ namespace VE
 
 		void RecordAction(const char* a_event, RE::Actor* a_performer);
 		void NotifyFollowerKill(RE::Actor* a_follower);
+		void NotifyPartyKill(RE::Actor* a_killer);
 		[[nodiscard]] bool ShouldCaptureFrom(RE::Actor* a_actor) const;
 		[[nodiscard]] std::vector<std::string> GetFollowerNames() const;
 		void Initialize();
@@ -33,9 +33,22 @@ namespace VE
 		void StopPreview();
 		[[nodiscard]] bool IsPreviewing() const noexcept { return previewMode; }
 		[[nodiscard]] int PreviewToken() const noexcept { return previewToken; }
-		[[nodiscard]] const std::vector<LDASong>& Songs() const noexcept;
+		[[nodiscard]] const std::vector<GoroshiSong>& Songs() const noexcept;
+		[[nodiscard]] std::string ByTokenTitle(int a_token) const;
 		void OnFrame(float a_delta);
 		void OnCameraUpdate(float a_delta);
+
+		// Goroshi-compatible troupe / formation controls.
+		void DismissDancers();
+		[[nodiscard]] int MaxDancers() const noexcept;
+		[[nodiscard]] int ActiveDancerCount() const noexcept { return static_cast<int>(stagePerformers.size()); }
+		[[nodiscard]] int SavedFormationCount() const noexcept { return static_cast<int>(Settings::kFormationSlots); }
+		void SetMaxDancers(int a_count);
+		void SaveFormation(int a_slot);
+		void LoadFormation(int a_slot);
+		[[nodiscard]] DancerOffset FormationAt(int a_index) const noexcept;
+		void SetFormationAt(int a_index, const DancerOffset& a_offset);
+		[[nodiscard]] std::string DancerName(int a_index) const;
 
 	private:
 		enum class Phase
@@ -55,6 +68,14 @@ namespace VE
 			bool                        finisher{ false };
 		};
 
+		struct StageBackup
+		{
+			RE::NiPointer<RE::Actor> actor{};
+			RE::NiPoint3             position{};
+			bool                     collision{ true };
+			bool                     aiEnabled{ true };
+		};
+
 		Phase                                phase{ Phase::kIdle };
 		float                                clock{ 0.0f };
 		float                                phaseTime{ 0.0f };
@@ -65,16 +86,19 @@ namespace VE
 
 		bool                                 victoryArmed{ false };
 		float                                combatEndTimer{ 0.0f };
+		float                                lastPartyKillTime{ -100.0f };
 		int                                  killCount{ 0 };
 		std::vector<RE::NiPointer<RE::Actor>> roster{};
 		std::vector<CapturedAction>          captured{};
 		RE::NiPointer<RE::Actor>             lastVictim{};
 		RE::NiPointer<RE::Actor>             lastFollowerKiller{};
+		RE::NiPointer<RE::Actor>             lastPartyKiller{};
 		RE::NiPointer<RE::Actor>             lastAllyCombatant{};
 
 		bool                                 npcMode{ false };
 		RE::NiPointer<RE::Actor>             winner{};
 		std::vector<RE::NiPointer<RE::Actor>> stagePerformers{};
+		std::vector<StageBackup>             stageBackup{};
 
 		std::unordered_set<std::string>      knownKillmoves{};
 		std::vector<CapturedAction>          plan{};
@@ -84,10 +108,8 @@ namespace VE
 		bool                                 previewMode{ false };
 		int                                  previewToken{ 0 };
 		int                                  lastDanceToken{ 0 };
-		const LDASong*                       currentSong{ nullptr };
-		CameraTrack                          currentCameraTrack{};
-		FacialTrack                          currentFacialTrack{};
-		std::unordered_map<int, float>       introCache{};
+		const GoroshiSong*                   currentSong{ nullptr };
+		CameraTrack                          emptyCameraTrack{};
 
 		bool                                 cameraSaved{ false };
 		bool                                 cameraOwned{ false };
@@ -98,12 +120,7 @@ namespace VE
 		RE::NiQuaternion                     savedRotation{};
 		RE::NiPointer<RE::Actor>             introFocus{};
 
-		RE::TESGlobal*                       danceTokenGlobal{ nullptr };
-		RE::TESFaction*                      stagePerformerFaction{ nullptr };
-		RE::TESFaction*                      currentFollowerFaction{ nullptr };
 		RE::BGSKeyword*                      humanoidKeyword{ nullptr };
-		OAR_API::Animations::IAnimationsInterface* oarAnimations{ nullptr };
-		std::uint64_t                        danceEpoch{ 0 };
 		float                                danceReapplyTimer{ 0.0f };
 		int                                  danceReapplyLeft{ 0 };
 
@@ -123,22 +140,21 @@ namespace VE
 		void LoadKillmoveTable();
 		void ResolveForms();
 		[[nodiscard]] bool IsHumanoid(RE::Actor* a_actor) const;
-		[[nodiscard]] static const void* CharacterInstance(RE::Actor* a_actor);
+		[[nodiscard]] bool HasActiveHostile(RE::Actor* a_center, float a_radius) const;
 		[[nodiscard]] std::vector<RE::NiPointer<RE::Actor>> CollectFollowers() const;
 		void BeginEncounter(RE::Actor* a_actor);
 		void TrackDeaths(RE::Actor* a_actor);
 		void BuildMontagePlan(float a_introLength);
-		float DetectIntroEnd(const LDASong& a_song);
 		void StartShowcase(RE::Actor* a_winner, bool a_npcMode);
-		void StartDance();
 		void AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors);
 		void ClearStagePerformers();
+		void ApplyStageOptions();
 		void StartFadeOut();
 		void Abort();
 		void HandleHotkeys(float a_delta);
 		void ApplyVolumeDelta(int a_step);
-		void TriggerLDADance(int a_token);
-		void ClearLDADance();
+		void TriggerDance();
+		void ClearDance();
 		void IntroCamera(RE::Actor* a_target, float a_montageTime);
 		void RestoreCamera();
 		void TriggerSegment(std::size_t a_index);

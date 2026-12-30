@@ -35,38 +35,42 @@ namespace VE
 
 			using RenderFn = void(__stdcall*)();
 
-			// ImGuiWindowFlags: NoDecoration | AlwaysAutoResize |
+			// ImGuiWindowFlags: NoBackground | NoDecoration | AlwaysAutoResize |
 			// NoSavedSettings | NoInputs | NoFocusOnAppearing |
 			// NoBringToFrontOnFocus | NoDocking
-			constexpr int kToastFlags = 0x2B | 0x40 | 0x100 |
-				0x30200 | 0x1000 | 0x2000 | 0x80000;
+			constexpr int kToastFlags = 0x80 | 0x2F | 0x40 | 0x100 |
+				0xC0A00 | 0x1000 | 0x2000 | 0x800000;
 			constexpr int kCondAlways = 1;
 
 			struct Api
 			{
-				void (*textUnformatted)(const char*, const char*) = nullptr; // igTextUnformatted
-				bool (*checkbox)(const char*, bool*) = nullptr;              // igCheckbox
-				bool (*beginCombo)(const char*, const char*, int) = nullptr; // igBeginCombo
-				void (*endCombo)() = nullptr;                                // igEndCombo
-				bool (*selectable)(const char*, bool, int, Vec2) = nullptr; // igSelectable_Bool
-				bool (*button)(const char*, Vec2) = nullptr;                 // igButton
+				void (*textUnformatted)(const char*, const char*) = nullptr;        // igTextUnformatted
+				bool (*checkbox)(const char*, bool*) = nullptr;                     // igCheckbox
+				bool (*beginCombo)(const char*, const char*, int) = nullptr;        // igBeginCombo
+				void (*endCombo)() = nullptr;                                       // igEndCombo
+				bool (*selectable)(const char*, bool, int, Vec2) = nullptr;         // igSelectable_Bool
+				bool (*button)(const char*, Vec2) = nullptr;                        // igButton
 				bool (*sliderFloat)(const char*, float*, float, float, const char*, int) = nullptr; // igSliderFloat
-				void (*separatorText)(const char*) = nullptr;                // igSeparatorText
-				void (*separator)() = nullptr;                               // igSeparator
-				void (*addSectionItem)(const char*, RenderFn) = nullptr;     // AddSectionItem
-				bool (*begin)(const char*, bool*, int) = nullptr;            // igBegin
-				void (*end)() = nullptr;                                     // igEnd
-				void (*setNextWindowPos)(Vec2, int, Vec2) = nullptr;         // igSetNextWindowPos
-				void (*setNextWindowBgAlpha)(float) = nullptr;               // igSetNextWindowBgAlpha
-				void (*setWindowFontScale)(float) = nullptr;                 // igSetWindowFontScale
-				void* (*getIO)() = nullptr;                                  // igGetIO
-				std::int64_t (*registerHud)(RenderFn) = nullptr;             // RegisterHudElement
-				void (*unregisterHud)(std::uint64_t) = nullptr;              // UnregisterHudElement
+				bool (*sliderInt)(const char*, int*, int, int, const char*, int) = nullptr;         // igSliderInt
+				void (*separatorText)(const char*) = nullptr;                       // igSeparatorText
+				void (*separator)() = nullptr;                                      // igSeparator
+				void (*addSectionItem)(const char*, RenderFn) = nullptr;            // AddSectionItem
+				bool (*begin)(const char*, bool*, int) = nullptr;                   // igBegin
+				void (*end)() = nullptr;                                            // igEnd
+				void (*setNextWindowPos)(Vec2, int, Vec2) = nullptr;                // igSetNextWindowPos
+				void (*setNextWindowBgAlpha)(float) = nullptr;                      // igSetNextWindowBgAlpha
+				void (*setWindowFontScale)(float) = nullptr;                        // igSetWindowFontScale
+				void* (*getIO)() = nullptr;                                         // igGetIO
+				bool (*beginChild)(const char*, Vec2, bool, int) = nullptr;         // igBeginChild_Str
+				void (*endChild)() = nullptr;                                       // igEndChild
+				std::int64_t (*registerHud)(RenderFn) = nullptr;                    // RegisterHudElement
+				void (*unregisterHud)(std::uint64_t) = nullptr;                     // UnregisterHudElement
 
 				[[nodiscard]] bool Ready() const noexcept
 				{
 					return textUnformatted && checkbox && beginCombo && endCombo &&
-					       selectable && button && sliderFloat && separatorText && addSectionItem;
+					       selectable && button && sliderFloat && sliderInt &&
+					       separatorText && addSectionItem;
 				}
 			};
 
@@ -76,6 +80,7 @@ namespace VE
 			std::atomic<int>  g_toastPercent{ 85 };
 			std::atomic<double> g_toastUntil{ 0.0 };
 			std::int64_t      g_hudId{ 0 };
+			int               g_dancerIndex{ 0 };
 
 			template <class T>
 			T Resolve(const char* a_name)
@@ -95,6 +100,7 @@ namespace VE
 				a_api.selectable      = Resolve<decltype(Api::selectable)>("igSelectable_Bool");
 				a_api.button          = Resolve<decltype(Api::button)>("igButton");
 				a_api.sliderFloat     = Resolve<decltype(Api::sliderFloat)>("igSliderFloat");
+				a_api.sliderInt       = Resolve<decltype(Api::sliderInt)>("igSliderInt");
 				a_api.separatorText   = Resolve<decltype(Api::separatorText)>("igSeparatorText");
 				a_api.separator       = Resolve<decltype(Api::separator)>("igSeparator");
 				a_api.addSectionItem  = Resolve<decltype(Api::addSectionItem)>("AddSectionItem");
@@ -104,6 +110,8 @@ namespace VE
 				a_api.setNextWindowBgAlpha = Resolve<decltype(Api::setNextWindowBgAlpha)>("igSetNextWindowBgAlpha");
 				a_api.setWindowFontScale = Resolve<decltype(Api::setWindowFontScale)>("igSetWindowFontScale");
 				a_api.getIO           = Resolve<decltype(Api::getIO)>("igGetIO");
+				a_api.beginChild      = Resolve<decltype(Api::beginChild)>("igBeginChild_Str");
+				a_api.endChild        = Resolve<decltype(Api::endChild)>("igEndChild");
 				a_api.registerHud     = Resolve<decltype(Api::registerHud)>("RegisterHudElement");
 				a_api.unregisterHud   = Resolve<decltype(Api::unregisterHud)>("UnregisterHudElement");
 				return a_api.Ready();
@@ -126,6 +134,7 @@ namespace VE
 				return duration<double>(steady_clock::now().time_since_epoch()).count();
 			}
 
+			// Pure text HUD: NoBackground + zero alpha, no black box.
 			void __stdcall RenderVolumeToast()
 			{
 				try {
@@ -139,7 +148,7 @@ namespace VE
 							h = io->displaySize.y;
 						}
 					}
-					if (g_api.setNextWindowBgAlpha) g_api.setNextWindowBgAlpha(0.65f);
+					if (g_api.setNextWindowBgAlpha) g_api.setNextWindowBgAlpha(0.0f);
 					g_api.setNextWindowPos({ w * 0.5f, h * 0.5f }, kCondAlways, { 0.5f, 0.5f });
 					if (g_api.begin("##VEVolumeToast", nullptr, kToastFlags)) {
 						if (g_api.setWindowFontScale) g_api.setWindowFontScale(1.5f);
@@ -151,6 +160,146 @@ namespace VE
 					}
 				} catch (...) {
 				}
+			}
+
+			std::string FormationLabel(int a_slot)
+			{
+				if (a_slot == 0) return T(Str::FormationDefault);
+				return std::string(T(Str::FormationSlot)) + " " + std::to_string(a_slot);
+			}
+
+			void RenderMusicList()
+			{
+				const auto& songs = Showcase::Get().Songs();
+				if (songs.empty()) {
+					g_api.textUnformatted(T(Str::None), nullptr);
+					return;
+				}
+				const int activeToken = Showcase::Get().IsPreviewing()
+					? Showcase::Get().PreviewToken() : 0;
+				const auto preview = activeToken > 0
+					? std::string(T(Str::CurrentSong)) + ": " +
+					  (Showcase::Get().ByTokenTitle(activeToken))
+					: std::string(T(Str::MusicList));
+
+				if (g_api.beginCombo(T(Str::SelectMusic), preview.c_str(), 0)) {
+					if (g_api.beginChild && g_api.endChild) {
+						if (g_api.beginChild("##ve_song_scroll", Vec2{ 0.0f, 320.0f }, false, 0)) {
+							g_api.textUnformatted(T(Str::MusicList), nullptr);
+							for (std::size_t i = 0; i < songs.size(); ++i) {
+								char num[24];
+								std::snprintf(num, sizeof(num), "%03zu. ", i + 1);
+								const std::string label = std::string(num) + songs[i].title +
+									"  " + std::to_string(songs[i].events.size()) +
+									"##ve_song_" + std::to_string(i);
+								if (g_api.selectable(label.c_str(), activeToken == songs[i].token,
+										0, Vec2{ 0.0f, 0.0f })) {
+									Showcase::Get().PreviewSong(songs[i].token);
+								}
+							}
+							g_api.endChild();
+						}
+					} else {
+						for (std::size_t i = 0; i < songs.size(); ++i) {
+							char num[24];
+							std::snprintf(num, sizeof(num), "%03zu. ", i + 1);
+							const std::string label = std::string(num) + songs[i].title +
+								"##ve_song_" + std::to_string(i);
+							if (g_api.selectable(label.c_str(), activeToken == songs[i].token,
+									0, Vec2{ 0.0f, 0.0f })) {
+								Showcase::Get().PreviewSong(songs[i].token);
+							}
+						}
+					}
+					g_api.endCombo();
+				}
+			}
+
+			void RenderTroupe()
+			{
+				auto& cfg = Settings::Mutable();
+				g_api.separatorText(T(Str::Troupe));
+
+				if (g_api.sliderInt(T(Str::MaxDancers), &cfg.maxDancers, 1,
+						static_cast<int>(Settings::kMaxDancerSlots), "%d", 0)) {
+					cfg.maxDancers = (std::clamp)(cfg.maxDancers, 1,
+						static_cast<int>(Settings::kMaxDancerSlots));
+					MarkDirty();
+				}
+
+				char dismiss[96];
+				std::snprintf(dismiss, sizeof(dismiss), "%s %d %s",
+					T(Str::Dismiss), Showcase::Get().ActiveDancerCount(), T(Str::DancersSuffix));
+				if (g_api.button(dismiss, Vec2{ -1.0f, 0.0f })) {
+					Showcase::Get().DismissDancers();
+				}
+
+				const int slot = (std::clamp)(cfg.formationSlot, 0,
+					static_cast<int>(Settings::kFormationSlots) - 1);
+				if (g_api.beginCombo(T(Str::SaveFormation), FormationLabel(slot).c_str(), 0)) {
+					for (int s = 0; s < static_cast<int>(Settings::kFormationSlots); ++s) {
+						const std::string id = FormationLabel(s) + "##ve_save_" + std::to_string(s);
+						if (g_api.selectable(id.c_str(), slot == s, 0, Vec2{ 0.0f, 0.0f })) {
+							Showcase::Get().SaveFormation(s);
+							MarkDirty();
+						}
+					}
+					g_api.endCombo();
+				}
+				if (g_api.beginCombo(T(Str::LoadFormation), FormationLabel(slot).c_str(), 0)) {
+					for (int s = 0; s < static_cast<int>(Settings::kFormationSlots); ++s) {
+						const std::string id = FormationLabel(s) + "##ve_load_" + std::to_string(s);
+						if (g_api.selectable(id.c_str(), slot == s, 0, Vec2{ 0.0f, 0.0f })) {
+							Showcase::Get().LoadFormation(s);
+							MarkDirty();
+						}
+					}
+					g_api.endCombo();
+				}
+
+				g_api.separatorText(T(Str::Position));
+				g_dancerIndex = (std::clamp)(g_dancerIndex, 0, cfg.maxDancers - 1);
+				const std::string dancerLabel = std::string(T(Str::Dancer)) + " " +
+					std::to_string(g_dancerIndex + 1) + " : " +
+					Showcase::Get().DancerName(g_dancerIndex);
+				if (g_api.beginCombo("##ve_dancer", dancerLabel.c_str(), 0)) {
+					for (int i = 0; i < cfg.maxDancers; ++i) {
+						const std::string label = std::string(T(Str::Dancer)) + " " +
+							std::to_string(i + 1) + " : " + Showcase::Get().DancerName(i) +
+							"##ve_dancer_" + std::to_string(i);
+						if (g_api.selectable(label.c_str(), g_dancerIndex == i,
+								0, Vec2{ 0.0f, 0.0f })) {
+							g_dancerIndex = i;
+						}
+					}
+					g_api.endCombo();
+				}
+
+				DancerOffset off = Showcase::Get().FormationAt(g_dancerIndex);
+				if (g_api.sliderFloat(T(Str::OffsetY), &off.y, -600.0f, 600.0f, "%.0f", 0)) {
+					Showcase::Get().SetFormationAt(g_dancerIndex, off);
+					MarkDirty();
+				}
+				if (g_api.sliderFloat(T(Str::OffsetX), &off.x, -600.0f, 600.0f, "%.0f", 0)) {
+					Showcase::Get().SetFormationAt(g_dancerIndex, off);
+					MarkDirty();
+				}
+				if (g_api.sliderFloat(T(Str::Angle), &off.angle, -180.0f, 180.0f, "%.0f", 0)) {
+					Showcase::Get().SetFormationAt(g_dancerIndex, off);
+					MarkDirty();
+				}
+			}
+
+			void RenderStageSettings()
+			{
+				auto& cfg = Settings::Mutable();
+				g_api.separatorText(T(Str::StageSettings));
+				if (g_api.checkbox(T(Str::UnequipWeapons), &cfg.unequipWeapons)) MarkDirty();
+				if (g_api.checkbox(T(Str::UnequipShield), &cfg.unequipShield)) MarkDirty();
+				if (g_api.checkbox(T(Str::UseTCL), &cfg.useTCL)) MarkDirty();
+				if (g_api.checkbox(T(Str::ToggleAI), &cfg.toggleAI)) MarkDirty();
+				if (g_api.checkbox(T(Str::ToggleMenus), &cfg.toggleMenus)) MarkDirty();
+				if (g_api.checkbox(T(Str::ToggleNotifications), &cfg.toggleNotifications)) MarkDirty();
 			}
 
 			void __stdcall RenderPage()
@@ -213,28 +362,17 @@ namespace VE
 						MarkDirty();
 					}
 
-					// LDA:R songs: each entry binds dance + music + camera + facial.
-					// Selecting an entry previews the dance together with its music.
-					const auto& songs = Showcase::Get().Songs();
-					if (!songs.empty()) {
-						g_api.separatorText(T(Str::SongList));
-						const int activeToken = Showcase::Get().IsPreviewing()
-							? Showcase::Get().PreviewToken() : 0;
-						for (std::size_t i = 0; i < songs.size(); ++i) {
-							char num[16];
-							std::snprintf(num, sizeof(num), "%02zu ", i + 1);
-							const std::string label = std::string(num) + songs[i].title +
-								"##ve_song_" + std::to_string(i);
-							if (g_api.selectable(label.c_str(), activeToken == songs[i].token,
-									0, Vec2{ 0.0f, 0.0f })) {
-								Showcase::Get().PreviewSong(songs[i].token);
-							}
-						}
-						if (Showcase::Get().IsPreviewing() &&
-							g_api.button(T(Str::StopPreview), Vec2{ 140.0f, 0.0f })) {
-							Showcase::Get().StopPreview();
-						}
+					g_api.separatorText(T(Str::DanceAndMusic));
+					// Stop preview sits at the top so the user can immediately stop
+					// after previewing a dance without scrolling back up.
+					if (Showcase::Get().IsPreviewing() &&
+						g_api.button(T(Str::StopPreview), Vec2{ -1.0f, 0.0f })) {
+						Showcase::Get().StopPreview();
 					}
+					RenderMusicList();
+
+					RenderTroupe();
+					RenderStageSettings();
 				} catch (...) {
 					// Never let an exception escape into SMF's ImGui frame.
 				}

@@ -88,17 +88,41 @@ namespace
 		return it == a_map.end() ? a_default : it->second;
 	}
 
-	std::vector<std::string> SplitList(const std::string& a_value)
+	std::vector<std::string> SplitList(const std::string& a_value, char a_sep = ',')
 	{
 		std::vector<std::string> out;
 		std::size_t start = 0;
 		while (start <= a_value.size()) {
-			const auto comma = a_value.find(',', start);
+			const auto comma = a_value.find(a_sep, start);
 			const auto part = Trim(comma == std::string::npos
 				? a_value.substr(start) : a_value.substr(start, comma - start));
 			if (!part.empty()) out.push_back(part);
 			if (comma == std::string::npos) break;
 			start = comma + 1;
+		}
+		return out;
+	}
+
+	void ParseFormation(const std::string& a_value, std::array<DancerOffset, Settings::kMaxDancerSlots>& a_out)
+	{
+		a_out = {};
+		const auto entries = SplitList(a_value, ';');
+		for (std::size_t i = 0; i < entries.size() && i < a_out.size(); ++i) {
+			const auto vals = SplitList(entries[i], ',');
+			if (vals.size() < 3) continue;
+			try {
+				a_out[i] = DancerOffset{ std::stof(vals[0]), std::stof(vals[1]), std::stof(vals[2]) };
+			} catch (...) {
+			}
+		}
+	}
+
+	std::string FormatFormation(const std::array<DancerOffset, Settings::kMaxDancerSlots>& a_in)
+	{
+		std::string out;
+		for (std::size_t i = 0; i < a_in.size(); ++i) {
+			if (i) out += ';';
+			out += fmt::format("{:.1f},{:.1f},{:.1f}", a_in[i].x, a_in[i].y, a_in[i].angle);
 		}
 		return out;
 	}
@@ -143,12 +167,42 @@ namespace VE
 		}
 		s.danceToken = GetInt(map, "dancetoken", 0);
 
+		s.maxDancers = std::clamp(GetInt(map, "maxdancers", 5), 1,
+			static_cast<int>(Settings::kMaxDancerSlots));
+		s.unequipWeapons = GetBool(map, "bunequipweapons", true);
+		s.unequipShield = GetBool(map, "bunequipshield", true);
+		s.useTCL = GetBool(map, "busetcl", false);
+		s.toggleAI = GetBool(map, "btoggleai", true);
+		s.toggleMenus = GetBool(map, "btogglemenus", false);
+		s.toggleNotifications = GetBool(map, "btogglenotifications", false);
+		s.formationSlot = std::clamp(GetInt(map, "formationslot", 0), 0,
+			static_cast<int>(Settings::kFormationSlots) - 1);
+		ParseFormation(GetStr(map, "formation", ""), s.formation);
+		bool formationEmpty = true;
+		for (const auto& o : s.formation) {
+			if (o.x != 0.0f || o.y != 0.0f || o.angle != 0.0f) { formationEmpty = false; break; }
+		}
+		if (formationEmpty) {
+			const float xs[] = { 0.0f, 150.0f, -150.0f, 0.0f, 0.0f,
+			                     150.0f, -150.0f, 150.0f, -150.0f, 0.0f };
+			const float ys[] = { 0.0f, 0.0f, 0.0f, 150.0f, -150.0f,
+			                     150.0f, -150.0f, -150.0f, 150.0f, 0.0f };
+			for (std::size_t i = 0; i < s.formation.size(); ++i) {
+				s.formation[i] = DancerOffset{ xs[i], ys[i], 0.0f };
+			}
+		}
+		for (std::size_t k = 0; k < s.savedFormations.size(); ++k) {
+			const auto key = fmt::format("savedformation{}", k);
+			ParseFormation(GetStr(map, key.c_str(), ""), s.savedFormations[k]);
+		}
+
 		s.victoryDelay = GetFloat(map, "victorydelay", 1.2f);
 		s.enemySearchRadius = GetFloat(map, "enemysearchradius", 12000.0f);
 		s.minKills = GetInt(map, "minkills", 1);
 		s.killSegmentDuration = GetFloat(map, "killsegmentduration", 2.2f);
 		s.finisherPriority = GetBool(map, "bfinisherpriority", true);
 		s.useCorpseTarget = GetBool(map, "busecorpsetarget", false);
+		s.introReplaySeconds = GetFloat(map, "introreplayseconds", 6.0f);
 		s.manualCameraIdleTimeout = GetFloat(map, "manualcameraidletimeout", 4.0f);
 		s.cameraOrbitSpeed = GetFloat(map, "cameraorbitspeed", 18.0f);
 		s.ldaRoot = GetStr(map, "ldaroot", s.ldaRoot);
@@ -179,7 +233,7 @@ namespace VE
 			if (i) partners += ",";
 			partners += s.dancePartners[i];
 		}
-		const std::vector<std::pair<const char*, std::string>> values = {
+		std::vector<std::pair<std::string, std::string>> values = {
 			{ "bplayervictory", s.playerVictory ? "1" : "0" },
 			{ "bfollowervictory", s.followerVictory ? "1" : "0" },
 			{ "bnpcvictory", s.npcVictory ? "1" : "0" },
@@ -189,16 +243,31 @@ namespace VE
 			{ "musicvolumepercent", std::to_string(s.musicVolumePct) },
 			{ "musicvolume", fmt::format("{:.2f}", s.VolumeRatio()) },
 			{ "dancetoken", std::to_string(s.danceToken) },
+			{ "maxdancers", std::to_string(s.maxDancers) },
+			{ "bunequipweapons", s.unequipWeapons ? "1" : "0" },
+			{ "bunequipshield", s.unequipShield ? "1" : "0" },
+			{ "busetcl", s.useTCL ? "1" : "0" },
+			{ "btoggleai", s.toggleAI ? "1" : "0" },
+			{ "btogglemenus", s.toggleMenus ? "1" : "0" },
+			{ "btogglenotifications", s.toggleNotifications ? "1" : "0" },
+			{ "formationslot", std::to_string(s.formationSlot) },
+			{ "formation", FormatFormation(s.formation) },
 			{ "victorydelay", fmt::format("{:.2f}", s.victoryDelay) },
 			{ "enemysearchradius", fmt::format("{:.1f}", s.enemySearchRadius) },
 			{ "minkills", std::to_string(s.minKills) },
 			{ "killsegmentduration", fmt::format("{:.2f}", s.killSegmentDuration) },
 			{ "bfinisherpriority", s.finisherPriority ? "1" : "0" },
 			{ "busecorpsetarget", s.useCorpseTarget ? "1" : "0" },
+			{ "introreplayseconds", fmt::format("{:.1f}", s.introReplaySeconds) },
 			{ "manualcameraidletimeout", fmt::format("{:.1f}", s.manualCameraIdleTimeout) },
 			{ "cameraorbitspeed", fmt::format("{:.1f}", s.cameraOrbitSpeed) },
 			{ "ldaroot", s.ldaRoot },
 		};
+
+		for (std::size_t k = 0; k < s.savedFormations.size(); ++k) {
+			values.emplace_back(fmt::format("savedformation{}", k),
+				FormatFormation(s.savedFormations[k]));
+		}
 
 		std::vector<bool> written(values.size(), false);
 		for (auto& l : lines) {
@@ -227,7 +296,10 @@ namespace VE
 			std::string want;
 			if (k == "bplayervictory" || k == "bfollowervictory" || k == "bnpcvictory" ||
 			    k == "baddpartners" || k == "dancepartners" || k == "menulanguage" ||
-			    k == "musicvolume" || k == "musicvolumepercent" || k == "dancetoken") {
+			    k == "musicvolume" || k == "musicvolumepercent" || k == "dancetoken" ||
+			    k.starts_with("maxdancers") || k.starts_with("bunequip") ||
+			    k.starts_with("busetcl") || k.starts_with("btoggle") ||
+			    k.starts_with("formation") || k.starts_with("savedformation")) {
 				want = "General";
 			} else if (k == "victorydelay" || k == "enemysearchradius" || k == "minkills") {
 				want = "Combat";

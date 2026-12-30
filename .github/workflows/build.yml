@@ -109,6 +109,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist/SKSE/Plugins/VictoryEncore" | Out-Null
           # Never bundle WAVs: user music in Sound/SFX/VictoryEncore is authoritative.
           Copy-Item "data/SKSE/Plugins/VictoryEncore/killmoves.txt" "dist/SKSE/Plugins/VictoryEncore/"
+          Copy-Item "data/SKSE/Plugins/VictoryEncore/songs.txt" "dist/SKSE/Plugins/VictoryEncore/"
           if (Test-Path "data/SKSE/Plugins/VictoryEncore/dances.txt") {
             Copy-Item "data/SKSE/Plugins/VictoryEncore/dances.txt" "dist/SKSE/Plugins/VictoryEncore/"
           }

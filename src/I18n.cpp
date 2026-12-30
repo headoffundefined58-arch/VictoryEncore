@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -29,10 +30,34 @@ namespace
 		"Enable NPC Victory Showcase",
 		"Add Dance Partners",
 		"No followers in your party",
-		"Dances & Music",
+		"Restore Idle Standby Camera",
+		"Dance & Music",
+		"Select Music",
+		"Music List",
 		"Stop Preview",
 		"Volume",
-		"Restore Idle Standby Camera",
+		"Troupe",
+		"Max Number Of Dancers",
+		"Dismiss",
+		"Save formation",
+		"Load formation",
+		"Position",
+		"Dancer",
+		"Dancer Position Y",
+		"Dancer Position X",
+		"Dancer Angle",
+		"Settings",
+		"Unequip Weapons and Arrows",
+		"Unequip Shield",
+		"Use TCL",
+		"Toggle AI",
+		"Toggle Menu",
+		"Toggle Notification",
+		"dancers",
+		"Default Formation",
+		"Formation",
+		"Current Music",
+		"None",
 	};
 
 	std::vector<std::string> g_languages{};
@@ -87,26 +112,53 @@ namespace
 		return !a_key.empty();
 	}
 
+	std::string ReadLanguageFromIni(const std::filesystem::path& a_path)
+	{
+		std::ifstream f(a_path);
+		if (!f.is_open()) return {};
+		std::string line;
+		bool inGeneral = false;
+		while (std::getline(f, line)) {
+			auto t = Trim(line);
+			if (t.empty() || t.front() == ';' || t.front() == '#') continue;
+			if (t.front() == '[' && t.back() == ']') {
+				inGeneral = Lower(t.substr(1, t.size() - 2)) == "general";
+				continue;
+			}
+			if (!inGeneral) continue;
+			const auto eq = t.find('=');
+			if (eq == std::string::npos) continue;
+			if (Lower(Trim(t.substr(0, eq))) == "slanguage") {
+				const auto lang = Trim(t.substr(eq + 1));
+				if (!lang.empty()) return lang;
+			}
+		}
+		return {};
+	}
+
 	std::string DetectSkyrimLanguage()
 	{
-		const char* iniNames[] = { "skyrimcustom.ini", "skyrim.ini" };
-		for (const char* name : iniNames) {
-			std::ifstream f(name);
-			if (!f.is_open()) continue;
-			std::string line;
-			bool inGeneral = false;
-			while (std::getline(f, line)) {
-				auto t = Trim(line);
-				if (t.empty() || t.front() == ';' || t.front() == '#') continue;
-				if (t.front() == '[' && t.back() == ']') {
-					inGeneral = Lower(t.substr(1, t.size() - 2)) == "general";
-					continue;
-				}
-				if (!inGeneral) continue;
-				const auto eq = t.find('=');
-				if (eq == std::string::npos) continue;
-				if (Lower(Trim(t.substr(0, eq))) == "slanguage") {
-					const auto lang = Trim(t.substr(eq + 1));
+		// MO2 redirects GetPrivateProfileStringW to the active profile's ini.
+		wchar_t buf[64]{};
+		::GetPrivateProfileStringW(L"General", L"sLanguage", L"", buf, 64, L"skyrim.ini");
+		if (buf[0]) return std::string(buf, wcslen(buf));
+
+		const std::filesystem::path candidates[] = {
+			"skyrimcustom.ini",
+			"skyrim.ini",
+			"..\\skyrimcustom.ini",
+			"..\\skyrim.ini",
+		};
+		for (const auto& p : candidates) {
+			const auto lang = ReadLanguageFromIni(p);
+			if (!lang.empty()) return lang;
+		}
+		if (const char* home = std::getenv("USERPROFILE")) {
+			for (const char* game : { "Skyrim Special Edition", "Skyrim Anniversary Edition" }) {
+				const std::filesystem::path base =
+					std::filesystem::path(home) / "Documents" / "My Games" / game;
+				for (const char* name : { "SkyrimCustom.ini", "Skyrim.ini" }) {
+					const auto lang = ReadLanguageFromIni(base / name);
 					if (!lang.empty()) return lang;
 				}
 			}

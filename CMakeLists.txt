@@ -24,6 +24,8 @@ set(SOURCES
     src/main.cpp
     src/Platform.cpp
     src/Settings.cpp
+    src/GoroshiCatalog.cpp
+    src/GoroshiAudio.cpp
     src/LDACatalog.cpp
     src/LDAAudio.cpp
     src/LDACamera.cpp
