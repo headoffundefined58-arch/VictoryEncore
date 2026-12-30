@@ -187,10 +187,10 @@ namespace VE
 			return;
 		}
 
-		const bool w = Platform::IsKeyDown(VK_W);
-		const bool s = Platform::IsKeyDown(VK_S);
-		const bool a = Platform::IsKeyDown(VK_A);
-		const bool d = Platform::IsKeyDown(VK_D);
+		const bool w = Platform::IsKeyDown('W');
+		const bool s = Platform::IsKeyDown('S');
+		const bool a = Platform::IsKeyDown('A');
+		const bool d = Platform::IsKeyDown('D');
 		const bool anyWasd = w || s || a || d;
 
 		if (anyWasd) {

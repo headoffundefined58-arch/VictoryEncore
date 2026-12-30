@@ -55,7 +55,7 @@ namespace VE
 		float                    volume{ 0.85f };
 		bool                     active{ false };
 		std::size_t              readOffset{ 0 };
-		void*                    device{ nullptr };
+		HWAVEOUT                 device{ nullptr };
 		std::vector<Buffer>      buffers{};
 		std::chrono::steady_clock::time_point startedAt{};
 		float                    startOffset{ 0.0f };
