@@ -512,7 +512,7 @@ namespace VE
 		// 1) Intro end: first strong loudness rise into a body-level plateau.
 		//    Minor intro layering (a pad or a soft kick turning on) raises dB
 		//    relative to silence but stays far below the song's peak level;
-		//    requiring post >= 35% of peak rejects those false positives while
+		//    requiring post >= 25% of peak rejects those false positives while
 		//    still catching a quiet verse after a quiet intro.
 		std::size_t introIdx = 0;
 		const std::size_t searchStart = std::min(n - 1, stepWin + 1);
@@ -521,7 +521,7 @@ namespace VE
 		for (std::size_t i = searchStart; i < searchEnd; ++i) {
 			const float pre = MeanRange(energy, i - stepWin, i);
 			const float post = MeanRange(energy, i, i + stepWin);
-			if (post >= 0.35f * peakRms && pre > 1e-5f &&
+			if (post >= 0.25f * peakRms && pre > 1e-5f &&
 				post >= 1.7f * pre &&
 				20.0f * std::log10(post / pre) >= 5.0f) {
 				introIdx = SnapToOnset(i, onsets, fNorm,
