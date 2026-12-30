@@ -658,7 +658,7 @@ namespace VE
 			}
 			if (cfg.unequipShield) {
 				if (auto* left = actor->GetEquippedEntryData(true)) {
-					if (auto* arm = left->GetObject()->As<RE::TESObjectARMO>()) {
+					if (auto* arm = left->object->As<RE::TESObjectARMO>()) {
 						if (arm->HasKeywordString("WeapTypeShield")) {
 							UnequipSlot(actor, arm);
 						}
