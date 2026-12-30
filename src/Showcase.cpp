@@ -947,7 +947,7 @@ namespace VE
 			if (!actor->IsInCombat() || !hostileToParty(actor)) continue;
 			activeHostiles.push_back(actor);
 			const auto targetHandle = actor->GetActorRuntimeData().currentCombatTarget;
-			if (auto* target = targetHandle.get()) {
+			if (auto* target = targetHandle.get().get()) {
 				if (target != player && !target->IsPlayerTeammate() &&
 					!target->IsHostileToActor(player) && !target->IsDead()) {
 					lastAllyCombatant = RE::NiPointer<RE::Actor>{ target };
