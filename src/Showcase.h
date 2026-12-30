@@ -31,6 +31,7 @@ namespace VE
 		[[nodiscard]] bool IsPreviewing() const noexcept { return previewMode; }
 		[[nodiscard]] int PreviewToken() const noexcept { return previewToken; }
 		void OnFrame(float a_delta);
+		void OnCameraUpdate(float a_delta);
 
 	private:
 		enum class Phase
@@ -131,6 +132,7 @@ namespace VE
 		void ClearStagePerformers();
 		void StartFadeOut();
 		void Abort();
+		void ProtectCamera();
 
 		void TriggerSegment(std::size_t a_index);
 		void UpdateMontage(float a_delta);

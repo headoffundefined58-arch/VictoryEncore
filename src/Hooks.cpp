@@ -9,12 +9,15 @@ namespace
 {
 	using namespace VE;
 
-	// Actor::Update vtable slot for SE/AE.
 	constexpr std::size_t kActorUpdateSlot = 0x0AD;
+	// TESCamera::Update is virtual slot 2 on PlayerCamera.
+	constexpr std::size_t kCameraUpdateSlot = 2;
 
 	using UpdateFn = void (*)(RE::Actor*, float);
+	using CameraUpdateFn = void (*)(RE::PlayerCamera*);
 
-	UpdateFn g_originalActorUpdate{ nullptr };
+	UpdateFn       g_originalActorUpdate{ nullptr };
+	CameraUpdateFn g_originalCameraUpdate{ nullptr };
 
 	void ActorUpdateThunk(RE::Actor* a_this, float a_delta)
 	{
@@ -26,6 +29,14 @@ namespace
 			Showcase::Get().OnFrame(a_delta);
 		}
 	}
+
+	void CameraUpdateThunk(RE::PlayerCamera* a_this)
+	{
+		if (g_originalCameraUpdate) {
+			g_originalCameraUpdate(a_this);
+		}
+		Showcase::Get().OnCameraUpdate(0.0f);
+	}
 }
 
 namespace VE::Hooks
@@ -33,13 +44,15 @@ namespace VE::Hooks
 	bool Install()
 	{
 		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (!player) {
-			spdlog::error("[VictoryEncore] player unavailable, hooks not installed");
+		auto* cam = RE::PlayerCamera::GetSingleton();
+		if (!player || !cam) {
+			spdlog::error("[VictoryEncore] player or camera unavailable, hooks not installed");
 			return false;
 		}
 
 		auto** actorVT = *reinterpret_cast<void***>(player);
-		if (!actorVT) {
+		auto** camVT = *reinterpret_cast<void***>(cam);
+		if (!actorVT || !camVT) {
 			spdlog::error("[VictoryEncore] vtable pointer null");
 			return false;
 		}
@@ -52,8 +65,15 @@ namespace VE::Hooks
 				return false;
 			}
 		}
-		// No camera hook: LDA:R (DanceStudio.dll) owns camera/TDM during dance.
-		spdlog::info("[VictoryEncore] hooks installed (Actor::Update only; camera left to LDA:R)");
+		if (!g_originalCameraUpdate) {
+			if (!Platform::PatchSlot(&camVT[kCameraUpdateSlot],
+					reinterpret_cast<void*>(&CameraUpdateThunk),
+					reinterpret_cast<void*&>(g_originalCameraUpdate))) {
+				spdlog::error("[VictoryEncore] failed to hook PlayerCamera::Update");
+				return false;
+			}
+		}
+		spdlog::info("[VictoryEncore] hooks installed (Actor::Update + PlayerCamera::Update guard)");
 		return true;
 	}
 }

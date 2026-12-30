@@ -616,9 +616,6 @@ namespace VE
 			if (!actor) {
 				continue;
 			}
-			if (stagePerformerFaction) {
-				actor->AddToFaction(stagePerformerFaction, 0);
-			}
 			stagePerformers.push_back(handle);
 		}
 	}
@@ -629,9 +626,6 @@ namespace VE
 			auto* actor = handle.get();
 			if (!actor) {
 				continue;
-			}
-			if (stagePerformerFaction) {
-				actor->AddToFaction(stagePerformerFaction, -1);
 			}
 			ClearCatalogDance(actor);
 		}
@@ -647,7 +641,7 @@ namespace VE
 			return;
 		}
 
-		// No blackout / no IMAD, and no camera ownership: LDA:R owns camera/TDM.
+		// No blackout / no IMAD. Goroshi LDA dances play via FNIS animation events.
 		std::vector<RE::NiPointer<RE::Actor>> performers;
 		performers.push_back(RE::NiPointer<RE::Actor>{ center });
 		if (!npcMode && cfg.addPartners && !cfg.dancePartners.empty()) {
@@ -679,9 +673,6 @@ namespace VE
 			if (entry) {
 				activeDanceToken = entry->token;
 				lastDanceToken = entry->token;
-				if (danceTokenGlobal) {
-					danceTokenGlobal->value = static_cast<float>(entry->token);
-				}
 				for (const auto& handle : performers) {
 					if (auto* actor = handle.get()) {
 						TriggerCatalogDance(actor, entry->token);
@@ -707,20 +698,18 @@ namespace VE
 		if (!a_actor || a_actor->IsDead()) {
 			return;
 		}
-		// LDA / Let's Dance Again stock playback selector: DanceStudioParticipants
-		// faction + DanceStudioSelectedSong global select the single OAR submod;
-		// IdleForceDefaultState re-enters mt_idle so OAR evaluates the conditions.
-		if (stagePerformerFaction && !a_actor->IsInFaction(stagePerformerFaction)) {
-			a_actor->AddToFaction(stagePerformerFaction, 0);
+		// Goroshi "Let's Dance Again" stock FNIS behavior: each dance is a direct
+		// animation graph event (lda001..lda208). The DLL only selects and fires it.
+		const auto* entry = DanceLibrary::Get().ByToken(a_token);
+		if (!entry || entry->event.empty()) {
+			spdlog::warn("[VictoryEncore] dance event for token {} not found", a_token);
+			return;
 		}
-		if (danceTokenGlobal) {
-			danceTokenGlobal->value = static_cast<float>(a_token);
-		}
-		a_actor->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
+		a_actor->NotifyAnimationGraph(RE::BSFixedString(entry->event.c_str()));
 		danceReapplyTimer = 0.0f;
-		danceReapplyLeft = 4;
-		spdlog::info("[VictoryEncore] trigger catalog dance token={} actor={}",
-			a_token, a_actor->GetName());
+		danceReapplyLeft = 3;
+		spdlog::info("[VictoryEncore] trigger LDA dance '{}' ({}) actor={}",
+			entry->event, entry->title, a_actor->GetName());
 	}
 
 	void Showcase::ClearCatalogDance(RE::Actor* a_actor)
@@ -740,9 +729,6 @@ namespace VE
 		RestoreBones();
 		activeDanceToken = 0;
 		danceReapplyLeft = 0;
-		if (danceTokenGlobal) {
-			danceTokenGlobal->value = 0.0f;
-		}
 		ClearStagePerformers();
 		spdlog::info("[VictoryEncore] normal stop (encores={}, npcMode={})", encoreCount, npcMode);
 		winner.reset();
@@ -756,9 +742,6 @@ namespace VE
 		RestoreBones();
 		activeDanceToken = 0;
 		danceReapplyLeft = 0;
-		if (danceTokenGlobal) {
-			danceTokenGlobal->value = 0.0f;
-		}
 		ClearStagePerformers();
 		if (phase != Phase::kIdle) {
 			if (auto* player = RE::PlayerCharacter::GetSingleton(); player && !player->IsDead()) {
@@ -799,14 +782,15 @@ namespace VE
 		previewMode = true;
 		previewToken = a_token;
 		activeDanceToken = a_token;
-		if (danceTokenGlobal) {
-			danceTokenGlobal->value = static_cast<float>(a_token);
-		}
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
 		SpawnStageLights(player);
 		TriggerCatalogDance(player, a_token);
-		spdlog::info("[VictoryEncore] DANCE PREVIEW: token={} '{}'", a_token, entry->title);
+		const std::string edid = currentMusicEdid.empty()
+			? Settings::Get().musicSound : currentMusicEdid;
+		PlayMusic(musicHandle, edid);
+		spdlog::info("[VictoryEncore] DANCE PREVIEW: '{}' ({}) '{}'",
+			entry->event, entry->title, edid);
 	}
 
 	void Showcase::StopPreview()
@@ -818,11 +802,9 @@ namespace VE
 		previewToken = 0;
 		activeDanceToken = 0;
 		danceReapplyLeft = 0;
+		StopMusic(musicHandle);
 		ClearStageLights();
 		ClearStagePerformers();
-		if (danceTokenGlobal) {
-			danceTokenGlobal->value = 0.0f;
-		}
 		winner.reset();
 		spdlog::info("[VictoryEncore] dance preview stopped");
 	}
@@ -1023,17 +1005,19 @@ namespace VE
 		}
 		(void)a_centerActor;
 
-		// OAR only re-evaluates idle replacements when the animation graph
-		// re-enters idle. Re-send IdleForceDefaultState a few times right after
-		// setting the faction/token so the chosen submod actually starts.
+		// Re-send the FNIS dance event a few times right after starting so a
+		// busy animation graph picks up the selected ldaNNN clip reliably.
 		if ((phase == Phase::kDance || previewMode) && danceReapplyLeft > 0) {
 			danceReapplyTimer += a_delta;
 			if (danceReapplyTimer >= 0.40f) {
 				danceReapplyTimer = 0.0f;
 				--danceReapplyLeft;
-				for (const auto& handle : stagePerformers) {
-					if (auto* actor = handle.get(); actor && !actor->IsDead()) {
-						actor->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
+				const auto* entry = DanceLibrary::Get().ByToken(activeDanceToken);
+				if (entry && !entry->event.empty()) {
+					for (const auto& handle : stagePerformers) {
+						if (auto* actor = handle.get(); actor && !actor->IsDead()) {
+							actor->NotifyAnimationGraph(RE::BSFixedString(entry->event.c_str()));
+						}
 					}
 				}
 			}
@@ -1131,6 +1115,54 @@ namespace VE
 
 		wasInCombat = playerInCombat;
 		followerWasInCombat = followerInCombat;
+	}
+
+	void Showcase::OnCameraUpdate(float)
+	{
+		ProtectCamera();
+	}
+
+	void Showcase::ProtectCamera()
+	{
+		// Minimal ground-clip guard for third person. Only nudges the camera when
+		// it is pushed into the floor or too close to the player (IC zoom -0.20 etc).
+		// Never touches cameraTarget, FOV, yaw or rotation so other camera mods keep ownership.
+		auto* cam = RE::PlayerCamera::GetSingleton();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!cam || !player || player->IsDead()) {
+			return;
+		}
+		auto* state = cam->currentState.get();
+		if (!state || state->id != RE::CameraState::kThirdPerson) {
+			return;
+		}
+		auto* tps = static_cast<RE::ThirdPersonState*>(state);
+		const auto base = player->GetPosition();
+		const RE::NiPoint3 focus{ base.x, base.y, base.z + 105.0f };
+		RE::NiPoint3 camPos = focus + tps->translation;
+
+		constexpr float kMinHeightAboveFeet = 62.0f;
+		constexpr float kMinDistance = 125.0f;
+		bool fixed = false;
+
+		if (camPos.z < base.z + kMinHeightAboveFeet) {
+			camPos.z = base.z + kMinHeightAboveFeet;
+			fixed = true;
+		}
+		const float dist = focus.GetDistance(camPos);
+		if (dist < kMinDistance) {
+			RE::NiPoint3 dir = camPos - focus;
+			if (dir.Length() < 1e-3f) {
+				dir = RE::NiPoint3{ -kMinDistance, 0.0f, 30.0f };
+			} else {
+				dir = dir * (kMinDistance / dist);
+			}
+			camPos = focus + dir;
+			fixed = true;
+		}
+		if (fixed) {
+			tps->translation = camPos - focus;
+		}
 	}
 
 }
