@@ -10,6 +10,7 @@ namespace VE
 		int                      token{ 0 };       // 1-based index in the catalog
 		std::string              stem{};
 		std::string              soundEditorID{};  // SNDR EDID for BSAudioManager
+		std::string              markerEditorID{}; // SOUN EDID fallback (SDSC -> SNDR)
 		std::string              title{};
 		float                    duration{ 0.0f };
 		std::vector<std::string> events{};         // ldaNNN, one per dancer slot

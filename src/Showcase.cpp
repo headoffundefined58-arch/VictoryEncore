@@ -428,6 +428,21 @@ namespace VE
 		return out;
 	}
 
+	std::vector<std::string> Showcase::GetFollowerNames() const
+	{
+		std::vector<std::string> out;
+		for (const auto& handle : CollectFollowers()) {
+			if (auto* actor = handle.get()) {
+				if (const char* name = actor->GetName(); name && *name) {
+					out.emplace_back(name);
+				}
+			}
+		}
+		std::sort(out.begin(), out.end());
+		out.erase(std::unique(out.begin(), out.end()), out.end());
+		return out;
+	}
+
 	void Showcase::BeginEncounter(RE::Actor* a_actor)
 	{
 		if (!a_actor) return;
@@ -521,7 +536,7 @@ namespace VE
 			spdlog::error("[VictoryEncore] no Goroshi dance/music songs found; skipping showcase");
 			return;
 		}
-		if (!GoroshiAudio::Get().Load(song->soundEditorID, song->duration)) return;
+		if (!GoroshiAudio::Get().Load(*song)) return;
 		const float intro = (std::clamp)(cfg.introReplaySeconds, 0.0f,
 			(std::max)(0.0f, song->duration - 1.0f));
 		introEnd = intro;
@@ -921,7 +936,7 @@ namespace VE
 		if (previewMode) StopPreview();
 		if (phase != Phase::kIdle) Abort();
 		ResolveForms();
-		if (!GoroshiAudio::Get().Load(song->soundEditorID, song->duration)) return;
+		if (!GoroshiAudio::Get().Load(*song)) return;
 		previewMode = true;
 		previewToken = a_token;
 		currentSong = song;

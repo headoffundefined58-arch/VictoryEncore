@@ -12,17 +12,26 @@ namespace VE
 		return instance;
 	}
 
-	bool GoroshiAudio::Load(const std::string& a_editorID, float a_duration)
+	bool GoroshiAudio::Load(const GoroshiSong& a_song)
 	{
 		Stop();
 		auto* manager = RE::BSAudioManager::GetSingleton();
-		if (!manager || a_editorID.empty() || a_duration <= 0.0f) return false;
-		manager->BuildSoundDataFromEditorID(handle, a_editorID.c_str(), 0x1A);
+		if (!manager || a_song.soundEditorID.empty() || a_song.duration <= 0.0f) return false;
+		manager->BuildSoundDataFromEditorID(handle, a_song.soundEditorID.c_str(), 0x1A);
+		if (!handle.IsValid() && !a_song.markerEditorID.empty()) {
+			// Fallback: Goroshi's SOUN form points to the same SNDR via SDSC.
+			if (auto* form = RE::TESForm::LookupByEditorID(a_song.markerEditorID.c_str())) {
+				if (auto* snd = form->As<RE::TESSound>(); snd && snd->descriptor) {
+					manager->BuildSoundDataFromDescriptor(handle, snd->descriptor->soundDescriptor, 0x1A);
+				}
+			}
+		}
 		valid = handle.IsValid();
-		duration = a_duration;
+		duration = a_song.duration;
 		elapsedAtStop = 0.0f;
 		if (!valid) {
-			spdlog::warn("[VictoryEncore] audio editorID not found: {}", a_editorID);
+			spdlog::warn("[VictoryEncore] audio not found: {} / {}",
+				a_song.soundEditorID, a_song.markerEditorID);
 		}
 		return valid;
 	}

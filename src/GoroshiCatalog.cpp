@@ -64,6 +64,7 @@ namespace VE
 			} catch (...) {
 				continue;
 			}
+			std::getline(ss, song.markerEditorID, '|');
 			if (song.soundEditorID.empty() || song.title.empty() || song.duration <= 0.0f) continue;
 			std::istringstream es(events);
 			std::string ev;

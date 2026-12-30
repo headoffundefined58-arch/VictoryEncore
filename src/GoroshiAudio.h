@@ -1,7 +1,8 @@
 #pragma once
 
+#include "GoroshiCatalog.h"
+
 #include <chrono>
-#include <string>
 
 namespace VE
 {
@@ -12,7 +13,7 @@ namespace VE
 	{
 	public:
 		static GoroshiAudio& Get();
-		bool Load(const std::string& a_editorID, float a_duration);
+		bool Load(const GoroshiSong& a_song);
 		bool Play(float a_volume);
 		void Stop();
 		void SetVolume(float a_volume);
