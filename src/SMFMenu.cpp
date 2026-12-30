@@ -2,7 +2,6 @@
 // GetProcAddress. No ImGui library is compiled or linked into this plugin.
 #include "SMFMenu.h"
 
-#include "DanceLibrary.h"
 #include "I18n.h"
 #include "Settings.h"
 #include "Showcase.h"
@@ -42,6 +41,7 @@ namespace VE
 				void (*endCombo)() = nullptr;                                // igEndCombo
 				bool (*selectable)(const char*, bool, int, Vec2) = nullptr; // igSelectable_Bool
 				bool (*button)(const char*, Vec2) = nullptr;                 // igButton
+				bool (*sliderFloat)(const char*, float*, float, float, const char*, int) = nullptr; // igSliderFloat
 				void (*separatorText)(const char*) = nullptr;                // igSeparatorText
 				void (*separator)() = nullptr;                               // igSeparator
 				void (*addSectionItem)(const char*, RenderFn) = nullptr;     // AddSectionItem
@@ -49,7 +49,7 @@ namespace VE
 				[[nodiscard]] bool Ready() const noexcept
 				{
 					return textUnformatted && checkbox && beginCombo && endCombo &&
-					       selectable && button && separatorText && addSectionItem;
+					       selectable && button && sliderFloat && separatorText && addSectionItem;
 				}
 			};
 
@@ -74,6 +74,7 @@ namespace VE
 				a_api.endCombo        = Resolve<decltype(Api::endCombo)>("igEndCombo");
 				a_api.selectable      = Resolve<decltype(Api::selectable)>("igSelectable_Bool");
 				a_api.button          = Resolve<decltype(Api::button)>("igButton");
+				a_api.sliderFloat     = Resolve<decltype(Api::sliderFloat)>("igSliderFloat");
 				a_api.separatorText   = Resolve<decltype(Api::separatorText)>("igSeparatorText");
 				a_api.separator       = Resolve<decltype(Api::separator)>("igSeparator");
 				a_api.addSectionItem  = Resolve<decltype(Api::addSectionItem)>("AddSectionItem");
@@ -126,8 +127,13 @@ namespace VE
 					if (g_api.checkbox(T(Str::NpcVictory), &cfg.npcVictory)) MarkDirty();
 					g_api.separator();
 					if (g_api.checkbox(T(Str::FinisherPriority), &cfg.finisherPriority)) MarkDirty();
-					if (g_api.checkbox(T(Str::ReturnCameraOnVerse), &cfg.returnCameraOnVerse)) MarkDirty();
-					if (g_api.checkbox(T(Str::ChorusHighlight), &cfg.chorusHighlight)) MarkDirty();
+					if (g_api.sliderFloat(T(Str::Volume), &cfg.musicVolume, 0.0f, 1.0f, "%.0f%%", 0)) {
+						MarkDirty();
+					}
+					if (g_api.sliderFloat(T(Str::ManualCameraIdle), &cfg.manualCameraIdleTimeout,
+						1.0f, 20.0f, "%.1fs", 0)) {
+						MarkDirty();
+					}
 
 					if (g_api.checkbox(T(Str::AddPartners), &cfg.addPartners)) MarkDirty();
 					if (cfg.addPartners) {
@@ -151,21 +157,20 @@ namespace VE
 						}
 					}
 
-					// Dance list: numbered dances (never music filenames).
-					// Click a dance to preview it immediately on the player.
-					const auto& dances = DanceLibrary::Get().Entries();
-					if (!dances.empty()) {
-						g_api.separatorText(T(Str::DanceList));
+					// LDA:R songs: each entry binds dance + music + camera + facial.
+					const auto& songs = Showcase::Get().Songs();
+					if (!songs.empty()) {
+						g_api.separatorText(T(Str::SongList));
 						const int activeToken = Showcase::Get().IsPreviewing()
 							? Showcase::Get().PreviewToken() : 0;
-						for (std::size_t i = 0; i < dances.size(); ++i) {
+						for (std::size_t i = 0; i < songs.size(); ++i) {
 							char num[16];
 							std::snprintf(num, sizeof(num), "%02zu ", i + 1);
-							const std::string label = std::string(num) + dances[i].title +
-								"##ve_dance_" + std::to_string(i);
-							if (g_api.selectable(label.c_str(), activeToken == dances[i].token,
+							const std::string label = std::string(num) + songs[i].title +
+								"##ve_song_" + std::to_string(i);
+							if (g_api.selectable(label.c_str(), activeToken == songs[i].token,
 									0, Vec2{ 0.0f, 0.0f })) {
-								Showcase::Get().PreviewDance(dances[i].token);
+								Showcase::Get().PreviewSong(songs[i].token);
 							}
 						}
 						if (Showcase::Get().IsPreviewing() &&

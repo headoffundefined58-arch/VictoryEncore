@@ -15,11 +15,11 @@ namespace VE
 			NpcVictory,
 			AddPartners,
 			NoFollowers,
-			DanceList,
+			SongList,
 			StopPreview,
 			FinisherPriority,
-			ReturnCameraOnVerse,
-			ChorusHighlight,
+			Volume,
+			ManualCameraIdle,
 			Count
 		};
 

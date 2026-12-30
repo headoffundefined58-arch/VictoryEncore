@@ -24,10 +24,11 @@ set(SOURCES
     src/main.cpp
     src/Platform.cpp
     src/Settings.cpp
-    src/DanceLibrary.cpp
-    src/DancePlayback.cpp
+    src/LDACatalog.cpp
+    src/LDAAudio.cpp
+    src/LDACamera.cpp
+    src/LDAFacial.cpp
     src/MusicAnalyzer.cpp
-    src/MusicCatalog.cpp
     src/I18n.cpp
     src/SMFMenu.cpp
     src/Showcase.cpp
@@ -35,7 +36,9 @@ set(SOURCES
 )
 
 add_library(${PROJECT_NAME} SHARED ${SOURCES})
-target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(${PROJECT_NAME} PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/external")
 target_link_libraries(${PROJECT_NAME} PRIVATE CommonLibSSE::CommonLibSSE)
 target_precompile_headers(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/PCH.h")
 

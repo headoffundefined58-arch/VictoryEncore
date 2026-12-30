@@ -1,9 +1,9 @@
 #pragma once
 
+#include "LDACatalog.h"
 #include "MusicAnalyzer.h"
 #include "Settings.h"
 
-#include <array>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -27,10 +27,11 @@ namespace VE
 		void Reset();
 		void OnSettingsChanged();
 		void StartNPCShowcase(RE::Actor* a_killer);
-		void PreviewDance(int a_token);
+		void PreviewSong(int a_token);
 		void StopPreview();
 		[[nodiscard]] bool IsPreviewing() const noexcept { return previewMode; }
 		[[nodiscard]] int PreviewToken() const noexcept { return previewToken; }
+		[[nodiscard]] const std::vector<LDASong>& Songs() const noexcept;
 		void OnFrame(float a_delta);
 		void OnCameraUpdate(float a_delta);
 
@@ -43,18 +44,10 @@ namespace VE
 			kFadeOut,
 		};
 
-		struct SavedBone
-		{
-			RE::NiPoint3  translate;
-			RE::NiMatrix3 rotate;
-		};
-
 		struct CapturedAction
 		{
 			std::string                 event{};
 			RE::NiPointer<RE::Actor>    performer{};
-			// Actor whose animation graph actually emitted the event. For
-			// killmoves this is the victim, so replay must target the holder.
 			RE::NiPointer<RE::Actor>    holder{};
 			float                       timestamp{ 0.0f };
 			bool                        finisher{ false };
@@ -65,7 +58,8 @@ namespace VE
 		float                                phaseTime{ 0.0f };
 		float                                montageTime{ 0.0f };
 		float                                musicTimer{ 0.0f };
-		float                                segmentDuration{ 2.2f };
+		float                                introEnd{ 0.0f };
+		float                                songDuration{ 0.0f };
 
 		bool                                 wasInCombat{ false };
 		bool                                 followerWasInCombat{ false };
@@ -86,31 +80,36 @@ namespace VE
 
 		std::unordered_set<std::string>      knownKillmoves{};
 		std::vector<CapturedAction>          plan{};
-		std::vector<float>                   segmentTimes{}; // start time of each replay segment
+		std::vector<float>                   segmentTimes{};
 		std::size_t                          planIndex{ 0 };
-		float                                segmentTimer{ 0.0f };
-		MusicSectionType                     activeSection{ MusicSectionType::kIntro };
+
+		bool                                 previewMode{ false };
+		int                                  previewToken{ 0 };
+		int                                  lastDanceToken{ 0 };
+		const LDASong*                       currentSong{ nullptr };
+		CameraTrack                          currentCameraTrack{};
+		FacialTrack                          currentFacialTrack{};
+		std::unordered_map<int, float>       introCache{};
 
 		bool                                 cameraSaved{ false };
 		bool                                 cameraOwned{ false };
 		bool                                 savedFirstPerson{ false };
 		float                                savedWorldFOV{ 0.0f };
 		RE::ActorHandle                      savedCameraTarget{};
+		RE::NiPoint3                         savedTranslation{};
+		RE::NiQuaternion                     savedRotation{};
+		RE::NiPointer<RE::Actor>             introFocus{};
 
-		bool                                 previewMode{ false };
-		int                                  previewToken{ 0 };
-
-		RE::BSSoundHandle                    musicHandle{};
+		RE::TESGlobal*                       danceTokenGlobal{ nullptr };
+		RE::TESFaction*                      stagePerformerFaction{ nullptr };
 		RE::TESFaction*                      currentFollowerFaction{ nullptr };
 		RE::BGSKeyword*                      humanoidKeyword{ nullptr };
-		std::string                          currentMusicEdid{};
-		int                                  lastDanceToken{ 0 };
+		float                                danceReapplyTimer{ 0.0f };
+		int                                  danceReapplyLeft{ 0 };
 
-		std::array<RE::TESObjectLIGH*, 3>    stageLightBases{ nullptr, nullptr, nullptr };
-		std::vector<RE::ObjectRefHandle>     stageLights{};
-
-		bool                                 bonesSaved{ false };
-		std::unordered_map<RE::NiAVObject*, SavedBone> savedBones{};
+		bool                                 spaceWasDown{ false };
+		bool                                 volPlusWasDown{ false };
+		bool                                 volMinusWasDown{ false };
 
 		AnimEventSink*                       sink{ nullptr };
 		DeathEventSink*                      deathSink{ nullptr };
@@ -126,32 +125,25 @@ namespace VE
 		[[nodiscard]] std::vector<RE::NiPointer<RE::Actor>> CollectFollowers() const;
 		void BeginEncounter(RE::Actor* a_actor);
 		void TrackDeaths(RE::Actor* a_actor);
-		void BuildMontagePlan(float a_introEnd);
+		void BuildMontagePlan(float a_introLength);
+		float DetectIntroEnd(const LDASong& a_song);
 		void StartShowcase(RE::Actor* a_winner, bool a_npcMode);
 		void StartDance();
 		void AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors);
 		void ClearStagePerformers();
 		void StartFadeOut();
 		void Abort();
-		void ProtectCamera();
-		void ReturnCameraToWinner(RE::Actor* a_center);
+		void HandleHotkeys();
+		void ApplyVolumeDelta(float a_delta);
+		void TriggerLDADance(int a_token);
+		void ClearLDADance();
+		void IntroCamera(RE::Actor* a_target, float a_montageTime);
 		void RestoreCamera();
-		void OnSectionChanged(MusicSectionType a_section);
-
 		void TriggerSegment(std::size_t a_index);
 		void UpdateMontage(float a_delta);
 		void UpdateDance(float a_delta);
-		void ApplyProceduralDance(RE::Actor* a_centerActor);
-		void RestoreBones();
-		void SpawnStageLights(RE::Actor* a_center);
-		void ClearStageLights();
 
-		bool PlayMusic(RE::BSSoundHandle& a_handle, const std::string& a_edid);
-		void StopMusic(RE::BSSoundHandle& a_handle);
 		[[nodiscard]] bool IsKillmoveEvent(const char* a_event) const;
 		[[nodiscard]] bool IsNormalAttackEvent(const char* a_event) const;
-		[[nodiscard]] float IntroEnd() const;
-		[[nodiscard]] float MusicLen() const;
-		[[nodiscard]] float BeatBPM() const;
 	};
 }

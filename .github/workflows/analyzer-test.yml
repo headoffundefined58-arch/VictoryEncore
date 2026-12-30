@@ -27,11 +27,11 @@ jobs:
           ./analyzer_test.exe data/Sound/SFX/VictoryEncore/showcase.wav
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Compile and run dance catalog and intro replay tests
+      - name: Compile and run LDA:R catalog, camera, facial and intro replay tests
         shell: pwsh
         run: |
-          & cl /nologo /EHsc /std:c++23 /utf-8 /I src -DVE_STANDALONE_DANCE `
-            tests/framework_test.cpp src/DanceLibrary.cpp /Fe:framework_test.exe
+          & cl /nologo /EHsc /std:c++23 /utf-8 /I src /I external -DVE_STANDALONE_LDA `
+            tests/lda_test.cpp src/LDACatalog.cpp /Fe:lda_test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./framework_test.exe data/SKSE/Plugins/VictoryEncore/FNIS_Lets_dance_again_List.txt
+          ./lda_test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

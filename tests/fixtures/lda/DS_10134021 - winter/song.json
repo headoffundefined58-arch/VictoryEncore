@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 4,
+  "id": "65514e6fef864575aa2ff37d5e8f13b2",
+  "token": 10134021,
+  "title": "冬已去，春未来",
+  "duration": 200.844,
+  "music": "music.wav",
+  "cameraSamples": "camera.samples.json",
+  "facialTimeline": "facial.timeline.json",
+  "danceFemale": "female/mt_idle.hkx",
+  "danceMale": "male/mt_idle.hkx"
+}

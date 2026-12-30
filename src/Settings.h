@@ -7,38 +7,27 @@ namespace VE
 {
 	struct Settings
 	{
-		// User-facing settlement switches (SMF menu).
-		bool        playerVictory{ true };
-		bool        followerVictory{ true };
-		bool        npcVictory{ true };
-		bool        addPartners{ true };               // "Add Dance Partners": show party follower list
-		std::vector<std::string> dancePartners{};      // follower names chosen to dance along
-		std::string menuLanguage{};                    // empty = Skyrim's language; else translation file stem
+		// User-facing switches (SMF menu, auto-saved).
+		bool                     playerVictory{ true };
+		bool                     followerVictory{ true };
+		bool                     npcVictory{ true };
+		bool                     addPartners{ true };
+		std::vector<std::string> dancePartners{};
+		std::string              menuLanguage{};
+		float                    musicVolume{ 0.85f };
+		int                      danceToken{ 0 }; // 0 = random LDA:R song
 
-		// Engine parameters (INI only).
+		// Engine parameters (INI).
 		float       victoryDelay{ 1.2f };
 		float       enemySearchRadius{ 12000.0f };
 		int         minKills{ 1 };
 		float       killSegmentDuration{ 2.2f };
-		bool        segmentTransitions{ true };
-		bool        finisherPriority{ true };          // intro replay always ends on the finisher
-		bool        returnCameraOnVerse{ true };       // cut back to winner when verse begins
-		bool        chorusHighlight{ true };           // refresh stage lights on chorus entrance
-		float       bpm{ 120.0f };
-		float       beatShakeStrength{ 0.35f };
-		float       dollyZoomStrength{ 1.0f };
-		float       cameraOrbitSpeed{ 18.0f };
-		float       stageLightR{ 0.72f };
-		float       stageLightG{ 0.20f };
-		float       stageLightB{ 0.95f };
-		float       stageLightIntensity{ 2.5f };
+		bool        finisherPriority{ true };
 		bool        useCorpseTarget{ false };
-		std::string musicSound{ "VE_ShowcaseMusic" };
-		std::string musicFile{ "Data\\Sound\\SFX\\VictoryEncore\\showcase.wav" };
-		float       musicVolume{ 0.85f };
-		bool        useCatalogDance{ true };
-		int         danceToken{ 0 };
-		std::string danceEvent{};
+		float       manualCameraIdleTimeout{ 4.0f };
+		float       cameraOrbitSpeed{ 18.0f };
+		std::string ldaRoot{
+			"Data\\meshes\\actors\\character\\animations\\OpenAnimationReplacer\\Dance Studio" };
 
 		static void Load();
 		static void Save();

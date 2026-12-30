@@ -112,9 +112,6 @@ jobs:
           if (Test-Path "data/SKSE/Plugins/VictoryEncore/dances.txt") {
             Copy-Item "data/SKSE/Plugins/VictoryEncore/dances.txt" "dist/SKSE/Plugins/VictoryEncore/"
           }
-          if (Test-Path "data/SKSE/Plugins/VictoryEncore/FNIS_Lets_dance_again_List.txt") {
-            Copy-Item "data/SKSE/Plugins/VictoryEncore/FNIS_Lets_dance_again_List.txt" "dist/SKSE/Plugins/VictoryEncore/"
-          }
           if (Test-Path "data/SKSE/Plugins/VictoryEncore/Translations") {
             Copy-Item "data/SKSE/Plugins/VictoryEncore/Translations" "dist/SKSE/Plugins/VictoryEncore/" -Recurse
           }

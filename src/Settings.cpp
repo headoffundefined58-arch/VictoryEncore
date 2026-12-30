@@ -23,9 +23,7 @@ namespace
 	std::string Trim(std::string a_value)
 	{
 		const auto first = a_value.find_first_not_of(" \t\r\n");
-		if (first == std::string::npos) {
-			return {};
-		}
+		if (first == std::string::npos) return {};
 		const auto last = a_value.find_last_not_of(" \t\r\n");
 		return a_value.substr(first, last - first + 1);
 	}
@@ -43,17 +41,13 @@ namespace
 	{
 		std::string line;
 		while (std::getline(a_stream, line)) {
-			if (!line.empty() && line.back() == '\r') {
-				line.pop_back();
-			}
+			if (!line.empty() && line.back() == '\r') line.pop_back();
 			const auto trimmed = Trim(line);
 			if (trimmed.empty() || trimmed[0] == ';' || trimmed[0] == '#' || trimmed[0] == '[') {
 				continue;
 			}
 			const auto eq = trimmed.find('=');
-			if (eq == std::string::npos) {
-				continue;
-			}
+			if (eq == std::string::npos) continue;
 			auto value = Trim(trimmed.substr(eq + 1));
 			if (const auto semi = value.find(';'); semi != std::string::npos) {
 				value = Trim(value.substr(0, semi));
@@ -65,37 +59,25 @@ namespace
 	float GetFloat(const IniMap& a_map, const char* a_key, float a_default)
 	{
 		const auto it = a_map.find(a_key);
-		if (it == a_map.end() || it->second.empty()) {
-			return a_default;
-		}
-		try {
-			return std::stof(it->second);
-		} catch (...) {
-			return a_default;
-		}
+		if (it == a_map.end() || it->second.empty()) return a_default;
+		try { return std::stof(it->second); } catch (...) { return a_default; }
 	}
 
 	int GetInt(const IniMap& a_map, const char* a_key, int a_default)
 	{
 		const auto it = a_map.find(a_key);
-		if (it == a_map.end() || it->second.empty()) {
-			return a_default;
-		}
+		if (it == a_map.end() || it->second.empty()) return a_default;
 		try {
 			const std::string& s = it->second;
 			return static_cast<int>(std::stoul(s, nullptr,
-				(s.size() > 2 && (s[0] == '0') && (s[1] == 'x' || s[1] == 'X')) ? 16 : 10));
-		} catch (...) {
-			return a_default;
-		}
+				(s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) ? 16 : 10));
+		} catch (...) { return a_default; }
 	}
 
 	bool GetBool(const IniMap& a_map, const char* a_key, bool a_default)
 	{
 		const auto it = a_map.find(a_key);
-		if (it == a_map.end() || it->second.empty()) {
-			return a_default;
-		}
+		if (it == a_map.end() || it->second.empty()) return a_default;
 		const auto v = Lower(it->second);
 		return v == "1" || v == "true" || v == "yes" || v == "on";
 	}
@@ -114,12 +96,8 @@ namespace
 			const auto comma = a_value.find(',', start);
 			const auto part = Trim(comma == std::string::npos
 				? a_value.substr(start) : a_value.substr(start, comma - start));
-			if (!part.empty()) {
-				out.push_back(part);
-			}
-			if (comma == std::string::npos) {
-				break;
-			}
+			if (!part.empty()) out.push_back(part);
+			if (comma == std::string::npos) break;
 			start = comma + 1;
 		}
 		return out;
@@ -127,17 +105,9 @@ namespace
 
 	std::string IniPath()
 	{
-		{
-			std::ifstream f(kIniFile);
-			if (f.is_open()) {
-				return kIniFile;
-			}
-		}
-		{
-			std::ifstream f(kIniAlt);
-			if (f.is_open()) {
-				return kIniAlt;
-			}
+		for (const char* p : { kIniFile, kIniAlt }) {
+			std::ifstream f(p);
+			if (f.is_open()) return p;
 		}
 		return kIniFile;
 	}
@@ -149,66 +119,41 @@ namespace VE
 	{
 		IniMap map;
 		std::ifstream f(IniPath());
-		if (f.is_open()) {
-			Parse(f, map);
-		} else {
-			spdlog::warn("[VictoryEncore] ini not found, using defaults: {}", kIniFile);
-		}
+		if (f.is_open()) Parse(f, map);
+		else spdlog::warn("[VictoryEncore] ini not found, using defaults: {}", kIniFile);
 
 		Settings s{};
 		const std::string langRaw = GetStr(map, "menulanguage", "");
-		if (langRaw == "0") {
-			s.menuLanguage.clear();
-		} else if (langRaw == "1") {
-			s.menuLanguage = "CHINESE";
-		} else if (langRaw == "2") {
-			s.menuLanguage = "English";
-		} else {
-			s.menuLanguage = langRaw;
-		}
+		if (langRaw == "0") s.menuLanguage.clear();
+		else if (langRaw == "1") s.menuLanguage = "CHINESE";
+		else if (langRaw == "2") s.menuLanguage = "English";
+		else s.menuLanguage = langRaw;
 
 		s.playerVictory = GetBool(map, "bplayervictory", GetBool(map, "benabled", true));
 		s.followerVictory = GetBool(map, "bfollowervictory", true);
 		s.npcVictory = GetBool(map, "bnpcvictory", GetBool(map, "bkillervictoryshowcase", true));
 		s.addPartners = GetBool(map, "baddpartners", GetBool(map, "bdancewithfollowers", true));
 		s.dancePartners = SplitList(GetStr(map, "dancepartners", ""));
+		s.musicVolume = GetFloat(map, "musicvolume", 0.85f);
+		s.danceToken = GetInt(map, "dancetoken", 0);
 
 		s.victoryDelay = GetFloat(map, "victorydelay", 1.2f);
 		s.enemySearchRadius = GetFloat(map, "enemysearchradius", 12000.0f);
 		s.minKills = GetInt(map, "minkills", 1);
 		s.killSegmentDuration = GetFloat(map, "killsegmentduration", 2.2f);
-		s.segmentTransitions = GetBool(map, "bsegmenttransitions", true);
 		s.finisherPriority = GetBool(map, "bfinisherpriority", true);
-		s.returnCameraOnVerse = GetBool(map, "breturncameraonverse", true);
-		s.chorusHighlight = GetBool(map, "bchorushighlight", true);
-		s.bpm = GetFloat(map, "bpm", 120.0f);
-		s.beatShakeStrength = GetFloat(map, "beatshakestrength", 0.35f);
-		s.dollyZoomStrength = GetFloat(map, "dollyzoomstrength", 1.0f);
-		s.cameraOrbitSpeed = GetFloat(map, "cameraorbitspeed", 18.0f);
-		s.stageLightR = GetFloat(map, "stagelightr", 0.72f);
-		s.stageLightG = GetFloat(map, "stagelightg", 0.20f);
-		s.stageLightB = GetFloat(map, "stagelightb", 0.95f);
-		s.stageLightIntensity = GetFloat(map, "stagelightintensity", 2.5f);
 		s.useCorpseTarget = GetBool(map, "busecorpsetarget", false);
-		s.musicSound = GetStr(map, "musicsound", "VE_ShowcaseMusic");
-		s.musicFile = GetStr(map, "musicfile", "Data\\Sound\\SFX\\VictoryEncore\\showcase.wav");
-		s.musicVolume = GetFloat(map, "musicvolume", 0.85f);
-		s.useCatalogDance = GetBool(map, "busecatalogdance",
-			GetBool(map, "usecatalogdance", true));
-		s.danceToken = GetInt(map, "dancetoken", 0);
-		s.danceEvent = GetStr(map, "danceevent", "");
+		s.manualCameraIdleTimeout = GetFloat(map, "manualcameraidletimeout", 4.0f);
+		s.cameraOrbitSpeed = GetFloat(map, "cameraorbitspeed", 18.0f);
+		s.ldaRoot = GetStr(map, "ldaroot", s.ldaRoot);
 
-		s.killSegmentDuration = std::max(0.4f, s.killSegmentDuration);
-		s.bpm = std::max(30.0f, s.bpm);
 		s.musicVolume = std::clamp(s.musicVolume, 0.0f, 1.0f);
-		s.enemySearchRadius = std::max(500.0f, s.enemySearchRadius);
 		s.victoryDelay = std::max(0.1f, s.victoryDelay);
-
+		s.enemySearchRadius = std::max(500.0f, s.enemySearchRadius);
+		s.manualCameraIdleTimeout = std::clamp(s.manualCameraIdleTimeout, 0.5f, 60.0f);
 		g_settings = s;
-		spdlog::info("[VictoryEncore] settings loaded: player={} follower={} npc={} "
-		             "addPartners={} partners={} lang='{}'",
-			s.playerVictory, s.followerVictory, s.npcVictory,
-			s.addPartners, s.dancePartners.size(), s.menuLanguage);
+		spdlog::info("[VictoryEncore] settings loaded: player={} follower={} npc={} volume={:.2f}",
+			s.playerVictory, s.followerVictory, s.npcVictory, s.musicVolume);
 	}
 
 	void Settings::Save()
@@ -218,9 +163,7 @@ namespace VE
 		std::vector<std::string> lines;
 		std::string line;
 		while (std::getline(in, line)) {
-			if (!line.empty() && line.back() == '\r') {
-				line.pop_back();
-			}
+			if (!line.empty() && line.back() == '\r') line.pop_back();
 			lines.push_back(line);
 		}
 
@@ -237,29 +180,17 @@ namespace VE
 			{ "baddpartners", s.addPartners ? "1" : "0" },
 			{ "dancepartners", partners },
 			{ "menulanguage", s.menuLanguage },
+			{ "musicvolume", fmt::format("{:.2f}", s.musicVolume) },
+			{ "dancetoken", std::to_string(s.danceToken) },
 			{ "victorydelay", fmt::format("{:.2f}", s.victoryDelay) },
 			{ "enemysearchradius", fmt::format("{:.1f}", s.enemySearchRadius) },
 			{ "minkills", std::to_string(s.minKills) },
 			{ "killsegmentduration", fmt::format("{:.2f}", s.killSegmentDuration) },
-			{ "bsegmenttransitions", s.segmentTransitions ? "1" : "0" },
 			{ "bfinisherpriority", s.finisherPriority ? "1" : "0" },
-			{ "breturncameraonverse", s.returnCameraOnVerse ? "1" : "0" },
-			{ "bchorushighlight", s.chorusHighlight ? "1" : "0" },
-			{ "bpm", fmt::format("{:.1f}", s.bpm) },
-			{ "beatshakestrength", fmt::format("{:.2f}", s.beatShakeStrength) },
-			{ "dollyzoomstrength", fmt::format("{:.2f}", s.dollyZoomStrength) },
-			{ "cameraorbitspeed", fmt::format("{:.1f}", s.cameraOrbitSpeed) },
-			{ "stagelightr", fmt::format("{:.3f}", s.stageLightR) },
-			{ "stagelightg", fmt::format("{:.3f}", s.stageLightG) },
-			{ "stagelightb", fmt::format("{:.3f}", s.stageLightB) },
-			{ "stagelightintensity", fmt::format("{:.2f}", s.stageLightIntensity) },
 			{ "busecorpsetarget", s.useCorpseTarget ? "1" : "0" },
-			{ "musicsound", s.musicSound },
-			{ "musicfile", s.musicFile },
-			{ "musicvolume", fmt::format("{:.2f}", s.musicVolume) },
-			{ "usecatalogdance", s.useCatalogDance ? "1" : "0" },
-			{ "dancetoken", std::to_string(s.danceToken) },
-			{ "danceevent", s.danceEvent },
+			{ "manualcameraidletimeout", fmt::format("{:.1f}", s.manualCameraIdleTimeout) },
+			{ "cameraorbitspeed", fmt::format("{:.1f}", s.cameraOrbitSpeed) },
+			{ "ldaroot", s.ldaRoot },
 		};
 
 		std::vector<bool> written(values.size(), false);
@@ -269,9 +200,7 @@ namespace VE
 				continue;
 			}
 			const auto eq = trimmed.find('=');
-			if (eq == std::string::npos) {
-				continue;
-			}
+			if (eq == std::string::npos) continue;
 			const auto key = Lower(Trim(trimmed.substr(0, eq)));
 			for (std::size_t i = 0; i < values.size(); ++i) {
 				if (key == values[i].first) {
@@ -286,27 +215,17 @@ namespace VE
 
 		std::string section;
 		for (std::size_t i = 0; i < values.size(); ++i) {
-			if (written[i]) {
-				continue;
-			}
+			if (written[i]) continue;
 			const std::string k = values[i].first;
 			std::string want;
 			if (k == "bplayervictory" || k == "bfollowervictory" || k == "bnpcvictory" ||
-			    k == "baddpartners" || k == "dancepartners" || k == "menulanguage") {
+			    k == "baddpartners" || k == "dancepartners" || k == "menulanguage" ||
+			    k == "musicvolume" || k == "dancetoken") {
 				want = "General";
 			} else if (k == "victorydelay" || k == "enemysearchradius" || k == "minkills") {
 				want = "Combat";
-			} else if (k == "killsegmentduration" || k == "bsegmenttransitions" ||
-			           k == "bfinisherpriority" || k == "breturncameraonverse" ||
-			           k == "bchorushighlight" ||
-			           k == "bpm" || k == "beatshakestrength" || k == "dollyzoomstrength" ||
-			           k == "cameraorbitspeed" || k == "stagelightr" || k == "stagelightg" ||
-			           k == "stagelightb" || k == "stagelightintensity" || k == "busecorpsetarget") {
-				want = "Showcase";
-			} else if (k == "musicsound" || k == "musicfile" || k == "musicvolume") {
-				want = "Music";
 			} else {
-				want = "Dance";
+				want = "Showcase";
 			}
 			if (want != section) {
 				lines.push_back("");
@@ -321,19 +240,10 @@ namespace VE
 			spdlog::warn("[VictoryEncore] cannot save ini: {}", path);
 			return;
 		}
-		for (const auto& l : lines) {
-			out << l << '\n';
-		}
+		for (const auto& l : lines) out << l << '\n';
 		spdlog::info("[VictoryEncore] settings auto-saved to {}", path);
 	}
 
-	const Settings& Settings::Get()
-	{
-		return g_settings;
-	}
-
-	Settings& Settings::Mutable()
-	{
-		return g_settings;
-	}
+	const Settings& Settings::Get() { return g_settings; }
+	Settings& Settings::Mutable() { return g_settings; }
 }

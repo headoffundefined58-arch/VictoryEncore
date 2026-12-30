@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "coordinates": "Skyrim Z-up, source rig world space",
+  "bone": "Camera3rd [Cam3]",
+  "forward": "+Y",
+  "heightOffset": 0,
+  "fov": 60,
+  "yawDegrees": 0,
+  "duration": 200.844,
+  "samples": [
+    { "time": 0, "position": [0, 441.6, 63.9], "rotation": [0, 0, 1, 0] },
+    { "time": 100.422, "position": [0, -200, 90], "rotation": [0, 0, 0, 1] },
+    { "time": 200.844, "position": [0, 441.6, 63.9], "rotation": [0, 0, 1, 0] }
+  ]
+}

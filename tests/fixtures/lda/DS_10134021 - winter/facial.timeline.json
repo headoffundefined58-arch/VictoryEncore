@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "duration": 200.844,
+  "segments": [
+    {
+      "channel": "emotion",
+      "start": 0,
+      "end": 10.08,
+      "gain": 1,
+      "fadeIn": 0.5,
+      "fadeOut": 0.6,
+      "morphs": [
+        { "Backend": "MFG", "Id": "expression:10", "Name": "MoodHappy", "Strength": 25 }
+      ]
+    }
+  ]
+}
