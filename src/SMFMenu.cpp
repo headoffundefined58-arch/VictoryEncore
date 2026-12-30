@@ -124,6 +124,10 @@ namespace VE
 					if (g_api.checkbox(T(Str::PlayerVictory), &cfg.playerVictory)) MarkDirty();
 					if (g_api.checkbox(T(Str::FollowerVictory), &cfg.followerVictory)) MarkDirty();
 					if (g_api.checkbox(T(Str::NpcVictory), &cfg.npcVictory)) MarkDirty();
+					g_api.separator();
+					if (g_api.checkbox(T(Str::FinisherPriority), &cfg.finisherPriority)) MarkDirty();
+					if (g_api.checkbox(T(Str::ReturnCameraOnVerse), &cfg.returnCameraOnVerse)) MarkDirty();
+					if (g_api.checkbox(T(Str::ChorusHighlight), &cfg.chorusHighlight)) MarkDirty();
 
 					if (g_api.checkbox(T(Str::AddPartners), &cfg.addPartners)) MarkDirty();
 					if (cfg.addPartners) {

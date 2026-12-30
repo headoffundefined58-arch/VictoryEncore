@@ -23,6 +23,9 @@ namespace VE
 		int         minKills{ 1 };
 		float       killSegmentDuration{ 2.2f };
 		bool        segmentTransitions{ true };
+		bool        finisherPriority{ true };          // intro replay always ends on the finisher
+		bool        returnCameraOnVerse{ true };       // cut back to winner when verse begins
+		bool        chorusHighlight{ true };           // refresh stage lights on chorus entrance
 		float       bpm{ 120.0f };
 		float       beatShakeStrength{ 0.35f };
 		float       dollyZoomStrength{ 1.0f };

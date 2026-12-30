@@ -1,4 +1,6 @@
+#ifndef VE_STANDALONE_ANALYZER
 #include "PCH.h"
+#endif
 
 #include "MusicAnalyzer.h"
 
@@ -8,10 +10,28 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <numeric>
+#include <sstream>
 #include <vector>
+
+#ifdef VE_STANDALONE_ANALYZER
+// Minimal spdlog shim so the exact analyzer TU can be unit-tested offline.
+namespace spdlog
+{
+	template <class... Args>
+	inline void info(const char*, Args&&...) {}
+	template <class... Args>
+	inline void warn(const char*, Args&&...) {}
+	template <class... Args>
+	inline void error(const char*, Args&&...) {}
+}
+#endif
 
 namespace
 {
+	constexpr float kHop = 0.05f;          // 20 Hz feature grid
+	constexpr float kTwoPi = 6.283185307179586f;
+
 	std::uint16_t U16(const std::uint8_t* p)
 	{
 		return static_cast<std::uint16_t>(p[0] | (p[1] << 8));
@@ -29,7 +49,7 @@ namespace
 	{
 		std::vector<float> mid{};
 		std::vector<float> side{};
-		std::uint32_t      sampleRate{ 0 };
+		float              sampleRate{ 0.0f };
 	};
 
 	MidSideAudio DecodeWav(const std::vector<std::uint8_t>& a_data)
@@ -89,7 +109,7 @@ namespace
 			return out;
 		}
 
-		out.sampleRate = sampleRate;
+		out.sampleRate = static_cast<float>(sampleRate);
 		out.mid.reserve(frames);
 		out.side.reserve(frames);
 		const std::uint16_t rCh = channels > 1 ? 1 : 0;
@@ -132,14 +152,17 @@ namespace
 	std::vector<float> MovingAverage(const std::vector<float>& a_in, std::size_t a_half)
 	{
 		std::vector<float> out(a_in.size(), 0.0f);
+		if (a_in.empty()) {
+			return out;
+		}
+		std::vector<double> prefix(a_in.size() + 1, 0.0);
+		for (std::size_t i = 0; i < a_in.size(); ++i) {
+			prefix[i + 1] = prefix[i] + a_in[i];
+		}
 		for (std::size_t i = 0; i < a_in.size(); ++i) {
 			const std::size_t b = i > a_half ? i - a_half : 0;
 			const std::size_t e = std::min(a_in.size(), i + a_half + 1);
-			double sum = 0.0;
-			for (std::size_t j = b; j < e; ++j) {
-				sum += a_in[j];
-			}
-			out[i] = static_cast<float>(sum / (e - b));
+			out[i] = static_cast<float>((prefix[e] - prefix[b]) / static_cast<double>(e - b));
 		}
 		return out;
 	}
@@ -156,6 +179,33 @@ namespace
 	double Avg(const std::vector<double>& a_pref, std::size_t a_b, std::size_t a_e)
 	{
 		return (a_pref[a_e] - a_pref[a_b]) / static_cast<double>(std::max<std::size_t>(1, a_e - a_b));
+	}
+
+	float Percentile(std::vector<float> a_values, float a_pct)
+	{
+		if (a_values.empty()) {
+			return 0.0f;
+		}
+		const auto clamped = std::clamp(a_pct, 0.0f, 1.0f);
+		const auto idx = static_cast<std::size_t>(clamped * (a_values.size() - 1));
+		std::nth_element(a_values.begin(), a_values.begin() + idx, a_values.end());
+		return a_values[idx];
+	}
+
+	std::vector<float> NormalizePercentiles(const std::vector<float>& a_in,
+		float a_loPct, float a_hiPct)
+	{
+		std::vector<float> out(a_in.size(), 0.0f);
+		if (a_in.empty()) {
+			return out;
+		}
+		const float lo = Percentile(a_in, a_loPct);
+		const float hi = Percentile(a_in, a_hiPct);
+		const float span = std::max(1e-5f, hi - lo);
+		for (std::size_t i = 0; i < a_in.size(); ++i) {
+			out[i] = std::clamp((a_in[i] - lo) / span, 0.0f, 1.0f);
+		}
+		return out;
 	}
 
 	float EstimateBPM(const std::vector<float>& a_onsets, float a_hop, float& a_phase)
@@ -197,7 +247,7 @@ namespace
 			}
 			const double corr = acc / static_cast<double>(count) / var;
 			const float bpm = 60.0f / (static_cast<float>(lag) * a_hop);
-			const double weight = (bpm >= 100.0f && bpm <= 150.0f) ? 1.08 : 1.0;
+			const double weight = (bpm >= 90.0f && bpm <= 160.0f) ? 1.08 : 1.0;
 			if (corr * weight > bestNorm) {
 				bestNorm = corr * weight;
 				bestLag = lag;
@@ -212,21 +262,91 @@ namespace
 		double sx = 0.0;
 		double sy = 0.0;
 		for (std::size_t i = 0; i < a_onsets.size(); ++i) {
-			const float theta = static_cast<float>(i) / bestPeriod * 6.28318530718f;
+			const float theta = static_cast<float>(i) / bestPeriod * kTwoPi;
 			sx += a_onsets[i] * std::cos(theta);
 			sy += a_onsets[i] * std::sin(theta);
 		}
 		const float angle = std::atan2(static_cast<float>(sy), static_cast<float>(sx));
-		a_phase = (angle / 6.28318530718f) * bestPeriod;
+		a_phase = (angle / kTwoPi) * bestPeriod;
 		if (a_phase < 0.0f) {
 			a_phase += bestPeriod;
 		}
 		return bestBPM;
 	}
+
+	// Snap a detected structural transition to the nearest strong onset within
+	// +/- 0.25 s so dance/camera hits land on the audible downbeat.
+	std::size_t SnapToOnset(std::size_t a_idx, const std::vector<float>& a_onsets,
+		const std::vector<float>& a_fullness, std::size_t a_lo, std::size_t a_hi)
+	{
+		const std::size_t n = a_onsets.size();
+		const std::size_t radius = 5;
+		const std::size_t lo = std::max(a_lo, a_idx > radius ? a_idx - radius : 0);
+		const std::size_t hi = std::min(a_hi, a_idx + radius + 1);
+		std::size_t best = a_idx;
+		double bestVal = -1.0;
+		for (std::size_t i = lo; i < hi; ++i) {
+			const std::size_t p = i > 0 ? i - 1 : 0;
+			const std::size_t q = i + 1 < n ? i + 1 : n - 1;
+			const double hit = static_cast<double>(a_onsets[i]) +
+			                   0.35 * std::abs(static_cast<double>(a_fullness[q] - a_fullness[p]));
+			const double penalty = 0.08 * static_cast<double>(i > a_idx ? i - a_idx : a_idx - i);
+			if (hit - penalty > bestVal) {
+				bestVal = hit - penalty;
+				best = i;
+			}
+		}
+		return best;
+	}
+
+	float MeanRange(const std::vector<float>& a_curve, std::size_t a_b, std::size_t a_e)
+	{
+		if (a_e <= a_b || a_curve.empty()) {
+			return 0.0f;
+		}
+		a_b = std::min(a_b, a_curve.size() - 1);
+		a_e = std::clamp(a_e, a_b + 1, a_curve.size());
+		double sum = 0.0;
+		for (std::size_t i = a_b; i < a_e; ++i) {
+			sum += a_curve[i];
+		}
+		return static_cast<float>(sum / static_cast<double>(a_e - a_b));
+	}
 }
 
 namespace VE
 {
+	const char* MusicSectionName(MusicSectionType a_type) noexcept
+	{
+		switch (a_type) {
+		case MusicSectionType::kIntro: return "Intro";
+		case MusicSectionType::kVerse: return "Verse";
+		case MusicSectionType::kChorus: return "Chorus";
+		case MusicSectionType::kInterlude: return "Interlude";
+		case MusicSectionType::kOutro: return "Outro";
+		default: return "Unknown";
+		}
+	}
+
+	MusicSectionType MusicCue::SectionAt(float a_time) const noexcept
+	{
+		if (sections.empty()) {
+			return MusicSectionType::kIntro;
+		}
+		for (const auto& s : sections) {
+			if (a_time >= s.start && a_time < s.end) {
+				return s.type;
+			}
+		}
+		return sections.back().type;
+	}
+
+	bool MusicCue::Has(MusicSectionType a_type) const noexcept
+	{
+		return std::any_of(sections.begin(), sections.end(),
+			[a_type](const MusicSegment& s) { return s.type == a_type; });
+	}
+
 	MusicAnalyzer& MusicAnalyzer::Get()
 	{
 		static MusicAnalyzer instance;
@@ -235,16 +355,15 @@ namespace VE
 
 	void MusicAnalyzer::Analyze(const std::string& a_path, const std::string& a_edid)
 	{
-		cue = MusicCue{};
-		cue.file = a_path;
-		cue.edid = a_edid;
-
 		std::ifstream f(a_path, std::ios::binary);
 		if (!f.is_open()) {
 			f.open("..\\" + a_path, std::ios::binary);
 		}
 		if (!f.is_open()) {
 			spdlog::error("[VictoryEncore] music file not readable: '{}'", a_path);
+			cue = MusicCue{};
+			cue.file = a_path;
+			cue.edid = a_edid;
 			return;
 		}
 		const std::istreambuf_iterator<char> begin(f);
@@ -252,52 +371,75 @@ namespace VE
 		const std::vector<std::uint8_t> data(begin, end);
 
 		const auto audio = DecodeWav(data);
-		if (audio.mid.empty() || audio.sampleRate == 0) {
+		if (audio.mid.empty() || audio.sampleRate <= 0.0f) {
 			spdlog::error("[VictoryEncore] not a supported PCM WAV: '{}'", a_path);
+			cue = MusicCue{};
+			cue.file = a_path;
+			cue.edid = a_edid;
 			return;
 		}
-		const float fs = static_cast<float>(audio.sampleRate);
-		const float duration = static_cast<float>(audio.mid.size()) / fs;
+		cue = AnalyzeChannels(audio.mid, audio.side, audio.sampleRate, a_path, a_edid);
+	}
+
+	MusicCue MusicAnalyzer::AnalyzeChannels(const std::vector<float>& a_mid,
+		const std::vector<float>& a_side, float a_sampleRate,
+		const std::string& a_name, const std::string& a_edid)
+	{
+		MusicCue out;
+		out.file = a_name;
+		out.edid = a_edid;
+		if (a_mid.empty() || a_sampleRate <= 0.0f) {
+			return out;
+		}
+
+		const float fs = a_sampleRate;
+		const float duration = static_cast<float>(a_mid.size()) / fs;
 		if (duration < 4.0f) {
-			spdlog::warn("[VictoryEncore] music too short for state detection: '{}' ({:.2f}s)", a_path, duration);
-			return;
+			spdlog::warn("[VictoryEncore] music too short for structure detection: '{}' ({:.2f}s)",
+				a_name, duration);
+			return out;
 		}
 
-		// State model: intro = instrumental / no lead vocal; the intro ends when
-		// vocal presence and the accompanying rhythmic content turn on. Vocals
-		// are centered (mid channel) and concentrated in 300-3400 Hz, while
-		// bass/percussion/side ambience are suppressed in that ratio.
-		const double twoPi = 6.283185307179586;
-		const double aHP = fs / (fs + twoPi * 300.0);
-		const double bVocal = (twoPi * 3400.0) / (fs + twoPi * 3400.0);
-		const double bLow = (twoPi * 250.0) / (fs + twoPi * 250.0);
-
-		constexpr float kHop = 0.05f;
+		// Feature extraction on a 20 Hz grid:
+		//   eNorm  = log-compressed loudness
+		//   vNorm  = centered 300-3400 Hz vocal-band presence
+		//   oNorm  = positive energy flux (onsets / rhythmic density)
+		//   bNorm  = high-frequency brightness
 		const std::size_t hopSamples = std::max<std::size_t>(1, static_cast<std::size_t>(fs * kHop));
+		const std::size_t n = a_mid.size() / hopSamples;
+		if (n < 20) {
+			return out;
+		}
+
+		const double aHP = fs / (fs + kTwoPi * 300.0);
+		const double bVocal = (kTwoPi * 3400.0) / (fs + kTwoPi * 3400.0);
+		const double bLow = (kTwoPi * 250.0) / (fs + kTwoPi * 250.0);
 
 		std::vector<float> rms, midR, sideR, vocalR, lowR, hfR;
-		const std::size_t hops = audio.mid.size() / hopSamples;
-		rms.reserve(hops); midR.reserve(hops); sideR.reserve(hops);
-		vocalR.reserve(hops); lowR.reserve(hops); hfR.reserve(hops);
+		rms.reserve(n); midR.reserve(n); sideR.reserve(n);
+		vocalR.reserve(n); lowR.reserve(n); hfR.reserve(n);
 
 		double hp = 0.0, prev = 0.0, vocalLP = 0.0, lowLP = 0.0;
-		for (std::size_t h = 0; h < hops; ++h) {
+		std::size_t prevSample = 0;
+		for (std::size_t h = 0; h < n; ++h) {
 			const std::size_t start = h * hopSamples;
+			const std::size_t stop = start + hopSamples;
 			double sqMid = 0.0, sqSide = 0.0, sqVocal = 0.0, sqLow = 0.0, sqDiff = 0.0;
-			for (std::size_t i = start; i < start + hopSamples; ++i) {
-				const double m = audio.mid[i];
-				const double s = audio.side[i];
+			for (std::size_t i = start; i < stop; ++i) {
+				const double m = a_mid[i];
+				const double s = i < a_side.size() ? a_side[i] : 0.0;
 				hp = aHP * (hp + m - prev);
 				prev = m;
 				vocalLP = (1.0 - bVocal) * vocalLP + bVocal * hp;
 				lowLP = (1.0 - bLow) * lowLP + bLow * m;
-				const double d = m - (i > 0 ? audio.mid[i - 1] : 0.0);
+				const double d = m - (i > prevSample ? a_mid[i - 1] : 0.0);
 				sqMid += m * m;
 				sqSide += s * s;
 				sqVocal += vocalLP * vocalLP;
 				sqLow += lowLP * lowLP;
 				sqDiff += d * d;
 			}
+			prevSample = stop - 1;
 			const double inv = 1.0 / static_cast<double>(hopSamples);
 			midR.push_back(static_cast<float>(std::sqrt(sqMid * inv)));
 			sideR.push_back(static_cast<float>(std::sqrt(sqSide * inv)));
@@ -313,101 +455,294 @@ namespace VE
 		const auto vocal = MovingAverage(vocalR, 7);
 		const auto low = MovingAverage(lowR, 7);
 		const auto bright = MovingAverage(hfR, 5);
-		std::vector<float> flux(rms.size(), 0.0f);
-		for (std::size_t i = 1; i < rms.size(); ++i) {
+		std::vector<float> flux(n, 0.0f);
+		for (std::size_t i = 1; i < n; ++i) {
 			flux[i] = std::max(0.0f, rms[i] - rms[i - 1]);
 		}
 		const auto onsets = MovingAverage(flux, 2);
 
-		const std::size_t n = rms.size();
-		std::vector<float> presence(n, 0.0f);
+		std::vector<float> logE(n), presence(n);
 		for (std::size_t i = 0; i < n; ++i) {
+			logE[i] = std::log10(energy[i] + 1e-5f);
 			const float vRatio = vocal[i] / (low[i] + 0.5f * side[i] + 0.005f);
 			const float cRatio = mid[i] / (mid[i] + side[i] + 0.005f);
 			presence[i] = vRatio * cRatio;
 		}
-		const auto vocalPresence = MovingAverage(presence, 7);
+		const auto eNorm = NormalizePercentiles(logE, 5.0f, 95.0f);
+		const auto vNorm = NormalizePercentiles(presence, 10.0f, 95.0f);
+		const auto oNorm = NormalizePercentiles(onsets, 20.0f, 95.0f);
+		const auto bNorm = NormalizePercentiles(bright, 10.0f, 95.0f);
 
-		const auto prefE = Prefix(energy);
-		const auto prefV = Prefix(vocalPresence);
-		const auto prefO = Prefix(onsets);
-		const auto prefH = Prefix(bright);
+		std::vector<float> fullness(n, 0.0f);
+		for (std::size_t i = 0; i < n; ++i) {
+			fullness[i] = 0.40f * eNorm[i] + 0.25f * vNorm[i] +
+			              0.20f * oNorm[i] + 0.15f * bNorm[i];
+		}
+		const auto fSmooth = MovingAverage(fullness, 10);
+		const auto fNorm = NormalizePercentiles(fSmooth, 5.0f, 95.0f);
+		const float peakF = *std::max_element(fullness.begin(), fullness.end());
 		const float peakE = *std::max_element(energy.begin(), energy.end());
-		const float peakV = *std::max_element(vocalPresence.begin(), vocalPresence.end());
+		const float peakV = *std::max_element(presence.begin(), presence.end());
 		const float peakO = *std::max_element(onsets.begin(), onsets.end());
-		if (peakE <= 1e-6 || peakV <= 1e-6 || peakO <= 1e-6) {
-			spdlog::warn("[VictoryEncore] silent or featureless WAV: '{}'", a_path);
-			return;
+		if (peakE <= 1e-5f || peakV <= 1e-6f || peakO <= 1e-6f || peakF <= 1e-5f) {
+			spdlog::warn("[VictoryEncore] silent or featureless WAV: '{}'", a_name);
+			return out;
 		}
-
-		// Comparison windows only (~0.8s before vs ~1.4s after a candidate).
-		// No hardcoded intro length and no search bounds in seconds.
-		const std::size_t pre = std::max<std::size_t>(1, static_cast<std::size_t>(0.8f / kHop));
-		const std::size_t post = std::max<std::size_t>(1, static_cast<std::size_t>(1.4f / kHop));
-		const std::size_t lo = pre + 4;
-		const std::size_t hi = n > post + 4 ? n - post - 4 : lo;
-		if (hi <= lo) {
-			spdlog::warn("[VictoryEncore] WAV too short for state detection: '{}'", a_path);
-			return;
-		}
-
-		auto scoreAt = [&](std::size_t i) -> double {
-			const double vPre = Avg(prefV, i - pre, i);
-			const double vPost = Avg(prefV, i, i + post);
-			const double ePre = Avg(prefE, i - pre, i);
-			const double ePost = Avg(prefE, i, i + post);
-			const double oPre = Avg(prefO, i - pre, i);
-			const double oPost = Avg(prefO, i, i + post);
-			const double vJump = std::max(0.0, (vPost - vPre) / (vPre + 0.05 * peakV));
-			const double eJump = std::max(0.0, (ePost - ePre) / (ePre + 0.02 * peakE));
-			const double oJump = std::max(0.0, (oPost - oPre) / (oPre + 0.05 * peakO));
-			return 0.55 * vJump * std::sqrt(std::max(0.0, vPost / peakV)) +
-			       0.25 * eJump * std::sqrt(std::max(0.0, ePost / peakE)) +
-			       0.20 * oJump * std::sqrt(std::max(0.0, oPost / peakO));
-		};
-
-		double best = -1.0;
-		std::size_t bestIdx = lo;
-		for (std::size_t i = lo; i < hi; ++i) {
-			const double s = scoreAt(i);
-			if (s > best) {
-				best = s;
-				bestIdx = i;
-			}
-		}
-		float found = static_cast<float>(bestIdx) * kHop;
 
 		float phase = 0.0f;
 		const float bpm = EstimateBPM(onsets, kHop, phase);
-		bool aligned = false;
+		const float beatSec = 60.0f / std::clamp(bpm, 60.0f, 200.0f);
+		const std::size_t sustainFrames = std::max<std::size_t>(
+			2, static_cast<std::size_t>(1.2f / kHop));
 
-		// The intro ends with an audible cue ("明显的内容") just as the vocal
-		// state turns on. Snap to the strongest onset within +/- 0.25 s of the
-		// state transition so the dance starts on that exact hit.
-		const std::size_t radius = 5;
-		const std::size_t a = bestIdx > radius ? bestIdx - radius : 0;
-		const std::size_t bIdx = std::min(hi, bestIdx + radius + 1);
-		std::size_t peakIdx = bestIdx;
-		for (std::size_t i = a; i < bIdx; ++i) {
-			if (onsets[i] > onsets[peakIdx] && scoreAt(i) >= best * 0.80) {
-				peakIdx = i;
+		const float fP20 = Percentile(fSmooth, 20.0f);
+		const float fP80 = Percentile(fSmooth, 80.0f);
+		const float enterThr = fP20 + 0.45f * (fP80 - fP20);
+		const float leaveThr = fP20 + 0.32f * (fP80 - fP20);
+
+		// 1) Intro end: first sustained rise into the main vocal/groove state.
+		std::size_t introIdx = 0;
+		for (std::size_t i = static_cast<std::size_t>(0.4f / kHop);
+			i + sustainFrames < n; ++i) {
+			if (fSmooth[i] < enterThr) {
+				continue;
+			}
+			const float after = MeanRange(fSmooth, i, i + sustainFrames);
+			if (after >= enterThr) {
+				introIdx = SnapToOnset(i, onsets, fNorm,
+					static_cast<std::size_t>(0.3f / kHop), n - sustainFrames);
+				break;
 			}
 		}
-		if (peakIdx != bestIdx && onsets[peakIdx] > 0.0f) {
-			found = static_cast<float>(peakIdx) * kHop;
-			aligned = true;
+		if (introIdx == 0) {
+			// No clean state change: fall back to the strongest novelty in the
+			// first half of the song, still fully audio-derived.
+			const std::size_t half = n / 2;
+			const std::size_t win = static_cast<std::size_t>(0.6f / kHop);
+			double best = -1.0;
+			for (std::size_t i = win; i + win < half; ++i) {
+				const double jump = static_cast<double>(MeanRange(fNorm, i, i + win) -
+					MeanRange(fNorm, i - win, i));
+				if (jump > best) {
+					best = jump;
+					introIdx = i;
+				}
+			}
+		}
+		introIdx = std::clamp(introIdx, static_cast<std::size_t>(1),
+			std::max<std::size_t>(1, n - static_cast<std::size_t>(2.5f / kHop)));
+		bool aligned = onsets[introIdx] > 0.0f;
+
+		// 2) Outro start: trailing sustained decay (if any).
+		std::size_t outroIdx = n;
+		const std::size_t minOutro = static_cast<std::size_t>(2.0f / kHop);
+		if (n > introIdx + minOutro + 2) {
+			std::size_t lowStart = n;
+			for (std::size_t i = n; i-- > introIdx + 2;) {
+				if (fSmooth[i] < leaveThr) {
+					lowStart = i;
+				} else {
+					break;
+				}
+			}
+			if (n - lowStart >= minOutro) {
+				outroIdx = lowStart;
+				// Walk back to the beginning of the decrescendo.
+				const std::size_t lookback = std::min(outroIdx,
+					static_cast<std::size_t>(3.0f / kHop));
+				for (std::size_t i = outroIdx; i > outroIdx - lookback; --i) {
+					if (eNorm[i - 1] <= eNorm[i] + 0.02f) {
+						outroIdx = i - 1;
+					} else {
+						break;
+					}
+				}
+				outroIdx = SnapToOnset(outroIdx, onsets, fNorm,
+					introIdx + 1, n - 1);
+			}
 		}
 
-		cue.introEnd = std::clamp(found, 0.5f, std::max(0.5f, duration - 0.5f));
-		cue.duration = duration;
-		cue.bpm = bpm;
-		cue.confidence = static_cast<float>(std::clamp(best / 0.8, 0.0, 1.0));
-		cue.beatAligned = aligned;
-		cue.detected = true;
+		// 3) Internal body boundaries from multi-feature novelty, with a
+		//    beat-aware minimum section spacing (no fixed seconds).
+		const std::size_t bodyLo = introIdx;
+		const std::size_t bodyHi = outroIdx;
+		const std::size_t win = std::max<std::size_t>(4,
+			static_cast<std::size_t>(0.6f / kHop));
+		const std::size_t minGap = std::max<std::size_t>(
+			static_cast<std::size_t>(4.0f / kHop),
+			static_cast<std::size_t>((8.0f * beatSec) / kHop));
+		std::vector<float> novelty(n, 0.0f);
+		float maxNov = 0.0f;
+		for (std::size_t i = bodyLo + win; i + win < bodyHi; ++i) {
+			const float dF = MeanRange(fNorm, i, i + win) - MeanRange(fNorm, i - win, i);
+			const float dV = MeanRange(vNorm, i, i + win) - MeanRange(vNorm, i - win, i);
+			const float dO = MeanRange(oNorm, i, i + win) - MeanRange(oNorm, i - win, i);
+			const float val = 0.60f * std::abs(dF) + 0.25f * std::abs(dV) +
+			                  0.15f * std::max(0.0f, dO);
+			novelty[i] = val;
+			maxNov = std::max(maxNov, val);
+		}
 
-		spdlog::info("[VictoryEncore] vocal-state cue '{}' [{}]: duration={:.2f}s "
-		             "introEnd={:.2f}s bpm={:.0f} confidence={:.2f} transition={:.2f}s cueHit={}",
-			a_path, cue.edid, cue.duration, cue.introEnd, cue.bpm,
-			cue.confidence, static_cast<float>(bestIdx) * kHop, aligned);
+		std::vector<std::size_t> bounds;
+		bounds.push_back(0);
+		bounds.push_back(introIdx);
+		if (maxNov > 0.06f) {
+			const float novThr = 0.32f * maxNov;
+			std::size_t last = introIdx;
+			for (std::size_t i = introIdx + minGap; i + minGap < bodyHi; ++i) {
+				if (novelty[i] < novThr) {
+					continue;
+				}
+				const bool isPeak = novelty[i] >= novelty[i - 1] &&
+				                    novelty[i] > novelty[i + 1];
+				if (!isPeak || i < last + minGap) {
+					continue;
+				}
+				const auto snapped = SnapToOnset(i, onsets, fNorm, last + 1, bodyHi - 1);
+				if (snapped > last + minGap / 2 && snapped < bodyHi - minGap / 2) {
+					bounds.push_back(snapped);
+					last = snapped;
+				}
+			}
+		}
+		if (outroIdx < n) {
+			bounds.push_back(outroIdx);
+		}
+		bounds.push_back(n);
+		std::sort(bounds.begin(), bounds.end());
+		bounds.erase(std::unique(bounds.begin(), bounds.end()), bounds.end());
+
+		// 4) Segment feature measurement and section classification.
+		std::vector<MusicSegment> segments;
+		segments.reserve(bounds.size() - 1);
+		for (std::size_t s = 0; s + 1 < bounds.size(); ++s) {
+			const std::size_t b = bounds[s];
+			const std::size_t e = bounds[s + 1];
+			if (e <= b) {
+				continue;
+			}
+			MusicSegment seg;
+			seg.start = static_cast<float>(b) * kHop;
+			seg.end = std::min(duration, static_cast<float>(e) * kHop);
+			seg.energy = MeanRange(eNorm, b, e);
+			seg.vocal = MeanRange(vNorm, b, e);
+			seg.density = MeanRange(oNorm, b, e);
+			seg.brightness = MeanRange(bNorm, b, e);
+			seg.score = 0.40f * seg.energy + 0.25f * seg.vocal +
+			            0.20f * seg.density + 0.15f * seg.brightness;
+			seg.confidence = std::min(1.0f, novelty[e < n ? e : n - 1] /
+				std::max(0.05f, maxNov));
+			seg.type = MusicSectionType::kVerse;
+			segments.push_back(seg);
+		}
+		if (segments.empty()) {
+			return out;
+		}
+
+		// First segment is the intro when it sits below the body's energy;
+		// trailing decay is the outro.
+		segments.front().type = MusicSectionType::kIntro;
+		if (outroIdx < n && segments.size() >= 2) {
+			segments.back().type = MusicSectionType::kOutro;
+		}
+
+		const std::size_t bodyBegin = 1;
+		const std::size_t bodyEnd = (outroIdx < n && segments.size() >= 2)
+			? segments.size() - 1 : segments.size();
+		float minScore = 1e9f, maxScore = -1e9f, sumVocal = 0.0f, sumEnergy = 0.0f;
+		std::size_t bodyCount = 0;
+		for (std::size_t i = bodyBegin; i < bodyEnd; ++i) {
+			minScore = std::min(minScore, segments[i].score);
+			maxScore = std::max(maxScore, segments[i].score);
+			sumVocal += segments[i].vocal;
+			sumEnergy += segments[i].energy;
+			++bodyCount;
+		}
+		const float bodyVMax = bodyCount > 0 ? sumVocal / static_cast<float>(bodyCount) : 0.0f;
+		const float bodyEMean = bodyCount > 0 ? sumEnergy / static_cast<float>(bodyCount) : 0.0f;
+		const float contrast = maxScore - minScore;
+		const float split = (minScore + maxScore) * 0.5f;
+
+		for (std::size_t i = bodyBegin; i < bodyEnd; ++i) {
+			auto& seg = segments[i];
+			const float len = seg.end - seg.start;
+			const bool instrumentalBreak = bodyCount >= 2 &&
+				seg.vocal < 0.55f * bodyVMax &&
+				seg.energy < 0.72f * bodyEMean && len >= 2.0f;
+			if (instrumentalBreak) {
+				seg.type = MusicSectionType::kInterlude;
+			} else if (contrast >= 0.12f && seg.score >= split) {
+				seg.type = MusicSectionType::kChorus;
+			} else {
+				seg.type = MusicSectionType::kVerse;
+			}
+		}
+
+		// Merge adjacent segments with the same label.
+		std::vector<MusicSegment> merged;
+		for (auto& seg : segments) {
+			if (!merged.empty() && merged.back().type == seg.type) {
+				merged.back().end = seg.end;
+				merged.back().confidence = std::max(merged.back().confidence, seg.confidence);
+				const float w1 = merged.back().end - merged.back().start;
+				const float w2 = seg.end - seg.start;
+				const float total = std::max(1e-3f, w1 + w2);
+				for (auto [dst, src] : {
+					std::pair<float*, float>{ &merged.back().energy, seg.energy },
+					{ &merged.back().vocal, seg.vocal },
+					{ &merged.back().density, seg.density },
+					{ &merged.back().brightness, seg.brightness },
+					{ &merged.back().score, seg.score } }) {
+					*dst = (*dst * w1 + src * w2) / total;
+				}
+			} else {
+				merged.push_back(seg);
+			}
+		}
+
+		out.sections = std::move(merged);
+		out.duration = duration;
+		out.bpm = bpm;
+		out.beatAligned = aligned;
+		for (const auto& s : out.sections) {
+			switch (s.type) {
+			case MusicSectionType::kIntro:
+				out.introEnd = std::max(out.introEnd, s.end);
+				break;
+			case MusicSectionType::kVerse:
+				if (out.verseStart <= 0.0f) out.verseStart = s.start;
+				break;
+			case MusicSectionType::kChorus:
+				if (out.chorusStart <= 0.0f) out.chorusStart = s.start;
+				break;
+			case MusicSectionType::kInterlude:
+				if (out.interludeStart <= 0.0f) out.interludeStart = s.start;
+				break;
+			case MusicSectionType::kOutro:
+				if (out.outroStart <= 0.0f) out.outroStart = s.start;
+				break;
+			default: break;
+			}
+		}
+
+		const float bodyF = out.sections.size() > 1
+			? MeanRange(fSmooth, introIdx, std::min(n, outroIdx)) : 0.0f;
+		const float introF = MeanRange(fSmooth, 0, introIdx);
+		const float stateContrast = std::clamp((bodyF - introF) /
+			std::max(0.04f, bodyF), 0.0f, 1.0f);
+		out.confidence = std::clamp(0.70f * stateContrast + 0.30f *
+			(out.sections.size() > 1 ? out.sections[1].confidence : 0.0f), 0.0f, 1.0f);
+		out.detected = out.introEnd > 0.0f && out.introEnd < duration - 0.25f;
+
+		std::ostringstream sheet;
+		for (const auto& s : out.sections) {
+			sheet << " [" << s.start << "-" << s.end << " "
+			      << MusicSectionName(s.type) << "]";
+		}
+		spdlog::info("[VictoryEncore] music structure '{}' [{}]: duration={:.2f}s bpm={:.0f} "
+		             "introEnd={:.2f}s confidence={:.2f} aligned={}{}",
+			a_name, a_edid, out.duration, out.bpm, out.introEnd, out.confidence,
+			out.beatAligned, sheet.str().c_str());
+		return out;
 	}
 }

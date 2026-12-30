@@ -31,6 +31,9 @@ namespace
 		"No followers in your party",
 		"Dance List",
 		"Stop Preview",
+		"Finisher Highlight in Intro",
+		"Return Camera on Verse",
+		"Chorus Stage Highlight",
 	};
 
 	std::vector<std::string> g_languages{};

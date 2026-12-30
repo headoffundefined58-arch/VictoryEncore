@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MusicAnalyzer.h"
 #include "Settings.h"
 
 #include <array>
@@ -52,6 +53,10 @@ namespace VE
 		{
 			std::string                 event{};
 			RE::NiPointer<RE::Actor>    performer{};
+			// Actor whose animation graph actually emitted the event. For
+			// killmoves this is the victim, so replay must target the holder.
+			RE::NiPointer<RE::Actor>    holder{};
+			float                       timestamp{ 0.0f };
 			bool                        finisher{ false };
 		};
 
@@ -83,8 +88,16 @@ namespace VE
 
 		std::unordered_set<std::string>      knownKillmoves{};
 		std::vector<CapturedAction>          plan{};
+		std::vector<float>                   segmentTimes{}; // start time of each replay segment
 		std::size_t                          planIndex{ 0 };
 		float                                segmentTimer{ 0.0f };
+		MusicSectionType                     activeSection{ MusicSectionType::kIntro };
+
+		bool                                 cameraSaved{ false };
+		bool                                 cameraOwned{ false };
+		bool                                 savedFirstPerson{ false };
+		float                                savedWorldFOV{ 0.0f };
+		RE::ActorHandle                      savedCameraTarget{};
 
 		bool                                 encoreRequested{ false };
 		float                                lastEncoreKeyTime{ -100.0f };
@@ -133,6 +146,9 @@ namespace VE
 		void StartFadeOut();
 		void Abort();
 		void ProtectCamera();
+		void ReturnCameraToWinner(RE::Actor* a_center);
+		void RestoreCamera();
+		void OnSectionChanged(MusicSectionType a_section);
 
 		void TriggerSegment(std::size_t a_index);
 		void UpdateMontage(float a_delta);

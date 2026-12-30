@@ -21,6 +21,18 @@ env:
   PYTHONIOENCODING: utf-8
 
 jobs:
+  test_analyzer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1.10.0
+      - name: Compile and run MusicAnalyzer offline tests
+        shell: bash
+        run: |
+          cl /nologo /EHsc /std:c++23 /utf-8 /I src -DVE_STANDALONE_ANALYZER \
+            tests/analyzer_test.cpp src/MusicAnalyzer.cpp /Fe:analyzer_test.exe
+          ./analyzer_test.exe data/Sound/SFX/VictoryEncore/showcase.wav
+
   build_ae:
     runs-on: windows-latest
     steps:

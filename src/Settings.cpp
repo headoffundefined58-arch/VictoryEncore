@@ -180,6 +180,9 @@ namespace VE
 		s.minKills = GetInt(map, "minkills", 1);
 		s.killSegmentDuration = GetFloat(map, "killsegmentduration", 2.2f);
 		s.segmentTransitions = GetBool(map, "bsegmenttransitions", true);
+		s.finisherPriority = GetBool(map, "bfinisherpriority", true);
+		s.returnCameraOnVerse = GetBool(map, "breturncameraonverse", true);
+		s.chorusHighlight = GetBool(map, "bchorushighlight", true);
 		s.bpm = GetFloat(map, "bpm", 120.0f);
 		s.beatShakeStrength = GetFloat(map, "beatshakestrength", 0.35f);
 		s.dollyZoomStrength = GetFloat(map, "dollyzoomstrength", 1.0f);
@@ -243,6 +246,9 @@ namespace VE
 			{ "minkills", std::to_string(s.minKills) },
 			{ "killsegmentduration", fmt::format("{:.2f}", s.killSegmentDuration) },
 			{ "bsegmenttransitions", s.segmentTransitions ? "1" : "0" },
+			{ "bfinisherpriority", s.finisherPriority ? "1" : "0" },
+			{ "breturncameraonverse", s.returnCameraOnVerse ? "1" : "0" },
+			{ "bchorushighlight", s.chorusHighlight ? "1" : "0" },
 			{ "bpm", fmt::format("{:.1f}", s.bpm) },
 			{ "beatshakestrength", fmt::format("{:.2f}", s.beatShakeStrength) },
 			{ "dollyzoomstrength", fmt::format("{:.2f}", s.dollyZoomStrength) },
@@ -296,6 +302,8 @@ namespace VE
 			} else if (k == "victorydelay" || k == "enemysearchradius" || k == "minkills") {
 				want = "Combat";
 			} else if (k == "killsegmentduration" || k == "bsegmenttransitions" ||
+			           k == "bfinisherpriority" || k == "breturncameraonverse" ||
+			           k == "bchorushighlight" ||
 			           k == "bpm" || k == "beatshakestrength" || k == "dollyzoomstrength" ||
 			           k == "cameraorbitspeed" || k == "stagelightr" || k == "stagelightg" ||
 			           k == "stagelightb" || k == "stagelightintensity" || k == "busecorpsetarget") {
