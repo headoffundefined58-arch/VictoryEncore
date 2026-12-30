@@ -173,7 +173,7 @@ namespace
 			return false;
 		}
 
-		const float time = static_cast<float>(std::clamp(p.seconds, 0.0, std::max(0.0, p.duration - 0.00001)));
+		const float time = static_cast<float>((std::clamp)(p.seconds, 0.0, (std::max)(0.0, p.duration - 0.00001)));
 		WriteU8(a_clip, kOffMode, kModeUserControlled);
 		WriteF32(a_clip, kOffPlaybackSpeed, 0.0f);
 		WriteF32(a_clip, kOffUserControlledFraction, time / duration);
@@ -231,7 +231,7 @@ namespace VE
 	bool ResolveOAR() noexcept
 	{
 		if (g_oar.load(std::memory_order_acquire)) return true;
-		const auto* mod = ::GetModuleHandleW(L"OpenAnimationReplacer.dll");
+		HMODULE mod = ::GetModuleHandleW(L"OpenAnimationReplacer.dll");
 		if (!mod) return false;
 		const auto request = reinterpret_cast<OAR_API::Animations::_RequestPluginAPI_Animations>(
 			::GetProcAddress(mod, "RequestPluginAPI_Animations"));
@@ -276,7 +276,7 @@ namespace VE
 		auto** vtable = reinterpret_cast<void**>(table.address());
 		if (!vtable) return false;
 
-		void* slots[] = {
+		void** slots[] = {
 			&vtable[kUpdateSlot], &vtable[kDeactivateSlot], &vtable[kGenerateSlot]
 		};
 		void* thunks[] = {
