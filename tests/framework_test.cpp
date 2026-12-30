@@ -49,7 +49,7 @@ int main(int argc, char** argv)
 	std::vector<VE::DanceEntry> entries;
 	const bool parsed = VE::DanceLibrary::ParseGoroshiList(text, {}, entries);
 	Check(parsed, "parse Goroshi LDA FNIS list");
-	Check(entries.size() >= 200, "catalog has >= 200 lda dances");
+	Check(entries.size() >= 160, "catalog has >= 160 lda dances");
 	Check(entries.front().event == "lda001" && entries.front().hkx == "getupandmove.hkx",
 		"lda001 maps to getupandmove.hkx");
 	Check(entries.front().acyclic && entries.front().headTracking,

@@ -24,6 +24,7 @@ namespace
 	constexpr RE::FormID kLocalStageKey = 0x006;
 	constexpr RE::FormID kLocalStageRim = 0x007;
 	constexpr RE::FormID kLocalStageFill = 0x008;
+	constexpr std::size_t kMaxCaptured = 64;
 
 	constexpr const char* kDanceResetEvent = "IdleForceDefaultState";
 
@@ -747,7 +748,8 @@ namespace VE
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
 		SpawnStageLights(player);
-		DancePlayback::Get().Start({ player }, *entry, 3600.0f);
+		DancePlayback::Get().Start(
+			{ RE::NiPointer<RE::Actor>{ player } }, *entry, 3600.0f);
 		const std::string edid = currentMusicEdid.empty()
 			? Settings::Get().musicSound : currentMusicEdid;
 		PlayMusic(musicHandle, edid);

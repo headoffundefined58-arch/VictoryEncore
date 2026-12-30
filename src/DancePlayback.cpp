@@ -55,7 +55,7 @@ namespace VE
 		}
 	}
 
-	void DancePlayback::Start(const std::vector<RE::Actor*>& a_performers,
+	void DancePlayback::Start(const std::vector<RE::NiPointer<RE::Actor>>& a_performers,
 		const DanceEntry& a_entry, float a_duration)
 	{
 		Stop();
@@ -68,10 +68,11 @@ namespace VE
 		elapsed = 0.0f;
 		duration = std::max(0.0f, a_duration);
 		reapplyTimer = 0.0f;
+		bootstrapLeft = 3;  // Re-send the event briefly so a busy graph picks it up.
 		activeEntry = &a_entry;
-		for (auto* actor : a_performers) {
-			if (actor) {
-				performers.push_back(RE::NiPointer<RE::Actor>{ actor });
+		for (const auto& handle : a_performers) {
+			if (handle.get()) {
+				performers.push_back(handle);
 			}
 		}
 		SetOarBridge(true, a_entry.token);
@@ -92,12 +93,13 @@ namespace VE
 			Stop();
 			return;
 		}
-		if (outro) {
-			return;  // Let the final dance clip finish without restarting it.
+		if (outro || bootstrapLeft <= 0) {
+			return;  // Do not re-send after bootstrap; that would restart the clip.
 		}
 		reapplyTimer += a_delta;
 		if (reapplyTimer >= kReapplyInterval) {
 			reapplyTimer = 0.0f;
+			--bootstrapLeft;
 			Fire();
 		}
 	}
@@ -136,6 +138,7 @@ namespace VE
 		elapsed = 0.0f;
 		duration = 0.0f;
 		reapplyTimer = 0.0f;
+		bootstrapLeft = 0;
 		performers.clear();
 	}
 }

@@ -22,7 +22,7 @@ namespace VE
 		static DancePlayback& Get();
 
 		void ResolveForms();
-		void Start(const std::vector<RE::Actor*>& a_performers,
+		void Start(const std::vector<RE::NiPointer<RE::Actor>>& a_performers,
 			const DanceEntry& a_entry, float a_duration);
 		void Update(float a_delta);
 		void OnSection(MusicSectionType a_section);
@@ -41,6 +41,7 @@ namespace VE
 		float                                elapsed{ 0.0f };
 		float                                duration{ 0.0f };
 		float                                reapplyTimer{ 0.0f };
+		int                                  bootstrapLeft{ 0 };
 		const DanceEntry*                    activeEntry{ nullptr };
 		std::vector<RE::NiPointer<RE::Actor>> performers{};
 

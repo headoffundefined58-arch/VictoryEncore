@@ -236,7 +236,8 @@ namespace VE
 			}
 			const std::string& flags = tok[1];
 			const bool acyclic = flags.find("-a") != std::string::npos;
-			const bool headTracking = flags.find("-h") != std::string::npos;
+			const bool headTracking = flags.find("-h") != std::string::npos ||
+			                          flags.find(",h") != std::string::npos;
 
 			for (std::size_t i = 2; i + 1 < tok.size(); ++i) {
 				const std::string& ev = tok[i];

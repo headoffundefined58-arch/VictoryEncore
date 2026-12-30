@@ -23,10 +23,9 @@ namespace VE
 	// Builds a kill-replay schedule whose total span is exactly a_introLength.
 	// Finisher actions are distributed across the intro and the last triggered
 	// finisher always lands in the final segment, right before the verse / dance.
-	template <class T>
+	template <class T, class F>
 	ReplayPlan PlanIntroReplay(const std::vector<T>& a_captured,
-		float a_introLength, bool a_finisherPriority,
-		bool (*a_isFinisher)(const T&))
+		float a_introLength, bool a_finisherPriority, F a_isFinisher)
 	{
 		ReplayPlan out;
 		out.duration = std::max(0.0f, a_introLength);
