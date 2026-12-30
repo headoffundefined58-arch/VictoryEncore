@@ -89,7 +89,7 @@ namespace
 			}
 			return out;
 		}
-		const float theta = std::acos(std::clamp(dot, -1.0f, 1.0f));
+		const float theta = std::acos((std::clamp)(dot, -1.0f, 1.0f));
 		const float sinTheta = std::sin(theta);
 		const float w1 = std::sin((1.0f - t) * theta) / sinTheta;
 		const float w2 = std::sin(t * theta) / sinTheta;
@@ -97,19 +97,19 @@ namespace
 		         a[2]*w1 + end[2]*w2, a[3]*w1 + end[3]*w2 };
 	}
 
-	float Envelope(const FacialSegment& s, float a_time)
+	float Envelope(const VE::FacialSegment& s, float a_time)
 	{
 		if (a_time < s.start || a_time > s.end) {
 			return 0.0f;
 		}
 		float env = s.gain;
 		if (s.fadeIn > 0.0f) {
-			env *= std::min(1.0f, (a_time - s.start) / s.fadeIn);
+			env *= (std::min)(1.0f, (a_time - s.start) / s.fadeIn);
 		}
 		if (s.fadeOut > 0.0f) {
-			env *= std::min(1.0f, (s.end - a_time) / s.fadeOut);
+			env *= (std::min)(1.0f, (s.end - a_time) / s.fadeOut);
 		}
-		return std::clamp(env, 0.0f, 1.0f);
+		return (std::clamp)(env, 0.0f, 1.0f);
 	}
 }
 
@@ -296,7 +296,7 @@ namespace VE
 		const auto& a = samples[lo];
 		const auto& b = samples[hi];
 		const float span = b.time - a.time;
-		const float t = span > 1e-6f ? std::clamp((a_time - a.time) / span, 0.0f, 1.0f) : 0.0f;
+		const float t = span > 1e-6f ? (std::clamp)((a_time - a.time) / span, 0.0f, 1.0f) : 0.0f;
 		for (std::size_t i = 0; i < 3; ++i) {
 			a_position[i] = a.position[i] + (b.position[i] - a.position[i]) * t;
 		}
@@ -333,8 +333,8 @@ namespace VE
 					continue;
 				}
 				if (idx < 0 || idx >= 32) continue;
-				const float v = env * std::clamp(m.strength, 0.0f, 100.0f) / 100.0f;
-				target[idx] = std::max(target[idx], v);
+				const float v = env * (std::clamp)(m.strength, 0.0f, 100.0f) / 100.0f;
+				target[idx] = (std::max)(target[idx], v);
 			}
 		}
 	}
