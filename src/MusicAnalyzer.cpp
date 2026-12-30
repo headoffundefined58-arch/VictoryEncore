@@ -497,37 +497,44 @@ namespace VE
 		const std::size_t sustainFrames = std::max<std::size_t>(
 			2, static_cast<std::size_t>(1.2f / kHop));
 
-		const float fP20 = Percentile(fSmooth, 20.0f);
-		const float fP80 = Percentile(fSmooth, 80.0f);
-		const float enterThr = fP20 + 0.45f * (fP80 - fP20);
-		const float leaveThr = fP20 + 0.32f * (fP80 - fP20);
+		const float baseline = Percentile(fSmooth, 10.0f);
+		const float plateau = Percentile(fSmooth, 80.0f);
+		const float span = std::max(0.05f, plateau - baseline);
+		const float enterThr = baseline + 0.30f * span;
+		const float leaveThr = baseline + 0.28f * span;
+		const float stepThr = 0.18f * span;
+		const std::size_t stepWin = std::max<std::size_t>(
+			4, static_cast<std::size_t>(0.65f / kHop));
 
-		// 1) Intro end: first sustained rise into the main vocal/groove state.
+		// 1) Intro end: first *step* into the body state, not merely the point
+		//    where a slow build-up crosses an absolute loudness threshold.
+		//    A gradual intro ramp has a small derivative everywhere and a large
+		//    jump at the drop; a quiet intro has a clear first downbeat when the
+		//    verse/vocal enters. Both are caught by the same adaptive step rule.
 		std::size_t introIdx = 0;
-		for (std::size_t i = static_cast<std::size_t>(0.4f / kHop);
-			i + sustainFrames < n; ++i) {
-			if (fSmooth[i] < enterThr) {
-				continue;
-			}
-			const float after = MeanRange(fSmooth, i, i + sustainFrames);
-			if (after >= enterThr) {
+		const std::size_t searchStart = std::min(n - 1, stepWin + 1);
+		const std::size_t searchEnd = n > sustainFrames + stepWin
+			? n - sustainFrames - stepWin : searchStart;
+		for (std::size_t i = searchStart; i < searchEnd; ++i) {
+			const float pre = MeanRange(fNorm, i - stepWin, i);
+			const float post = MeanRange(fNorm, i, i + stepWin);
+			if (post >= enterThr && (post - pre) >= stepThr) {
 				introIdx = SnapToOnset(i, onsets, fNorm,
 					static_cast<std::size_t>(0.3f / kHop), n - sustainFrames);
 				break;
 			}
 		}
 		if (introIdx == 0) {
-			// No clean state change: fall back to the strongest novelty in the
-			// first half of the song, still fully audio-derived.
-			const std::size_t half = n / 2;
-			const std::size_t win = static_cast<std::size_t>(0.6f / kHop);
-			double best = -1.0;
-			for (std::size_t i = win; i + win < half; ++i) {
-				const double jump = static_cast<double>(MeanRange(fNorm, i, i + win) -
-					MeanRange(fNorm, i - win, i));
-				if (jump > best) {
-					best = jump;
-					introIdx = i;
+			// No pronounced step: fall back to the first sustained rise into
+			// the body state, still fully audio-derived.
+			for (std::size_t i = searchStart; i + sustainFrames < n; ++i) {
+				if (fSmooth[i] < enterThr) {
+					continue;
+				}
+				if (MeanRange(fSmooth, i, i + sustainFrames) >= enterThr) {
+					introIdx = SnapToOnset(i, onsets, fNorm,
+						static_cast<std::size_t>(0.3f / kHop), n - sustainFrames);
+					break;
 				}
 			}
 		}
