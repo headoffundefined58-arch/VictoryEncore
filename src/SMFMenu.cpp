@@ -35,10 +35,10 @@ namespace VE
 
 			using RenderFn = void(__stdcall*)();
 
-			// ImGuiWindowFlags: NoDecoration | AlwaysAutoResize | NoBackground |
+			// ImGuiWindowFlags: NoDecoration | AlwaysAutoResize |
 			// NoSavedSettings | NoInputs | NoFocusOnAppearing |
 			// NoBringToFrontOnFocus | NoDocking
-			constexpr int kToastFlags = 0x2B | 0x40 | 0x80 | 0x100 |
+			constexpr int kToastFlags = 0x2B | 0x40 | 0x100 |
 				0x30200 | 0x1000 | 0x2000 | 0x80000;
 			constexpr int kCondAlways = 1;
 
@@ -57,6 +57,8 @@ namespace VE
 				bool (*begin)(const char*, bool*, int) = nullptr;            // igBegin
 				void (*end)() = nullptr;                                     // igEnd
 				void (*setNextWindowPos)(Vec2, int, Vec2) = nullptr;         // igSetNextWindowPos
+				void (*setNextWindowBgAlpha)(float) = nullptr;               // igSetNextWindowBgAlpha
+				void (*setWindowFontScale)(float) = nullptr;                 // igSetWindowFontScale
 				void* (*getIO)() = nullptr;                                  // igGetIO
 				std::int64_t (*registerHud)(RenderFn) = nullptr;             // RegisterHudElement
 				void (*unregisterHud)(std::uint64_t) = nullptr;              // UnregisterHudElement
@@ -99,6 +101,8 @@ namespace VE
 				a_api.begin           = Resolve<decltype(Api::begin)>("igBegin");
 				a_api.end             = Resolve<decltype(Api::end)>("igEnd");
 				a_api.setNextWindowPos = Resolve<decltype(Api::setNextWindowPos)>("igSetNextWindowPos");
+				a_api.setNextWindowBgAlpha = Resolve<decltype(Api::setNextWindowBgAlpha)>("igSetNextWindowBgAlpha");
+				a_api.setWindowFontScale = Resolve<decltype(Api::setWindowFontScale)>("igSetWindowFontScale");
 				a_api.getIO           = Resolve<decltype(Api::getIO)>("igGetIO");
 				a_api.registerHud     = Resolve<decltype(Api::registerHud)>("RegisterHudElement");
 				a_api.unregisterHud   = Resolve<decltype(Api::unregisterHud)>("UnregisterHudElement");
@@ -135,8 +139,10 @@ namespace VE
 							h = io->displaySize.y;
 						}
 					}
+					if (g_api.setNextWindowBgAlpha) g_api.setNextWindowBgAlpha(0.65f);
 					g_api.setNextWindowPos({ w * 0.5f, h * 0.5f }, kCondAlways, { 0.5f, 0.5f });
 					if (g_api.begin("##VEVolumeToast", nullptr, kToastFlags)) {
+						if (g_api.setWindowFontScale) g_api.setWindowFontScale(1.5f);
 						char buf[64];
 						std::snprintf(buf, sizeof(buf), "%s %d%%",
 							T(Str::Volume), g_toastPercent.load(std::memory_order_acquire));

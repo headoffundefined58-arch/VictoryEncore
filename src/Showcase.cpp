@@ -358,7 +358,7 @@ namespace VE
 				if (actor->GetPosition().GetSquaredDistance(origin) > sqRadius) continue;
 				bool hostileToParty = actor->IsHostileToActor(a_actor);
 				for (const auto& fh : followers) {
-					if (const auto* f = fh.get(); f && actor->IsHostileToActor(f)) {
+					if (auto* f = const_cast<RE::Actor*>(fh.get()); f && actor->IsHostileToActor(f)) {
 						hostileToParty = true;
 						break;
 					}
@@ -936,7 +936,7 @@ namespace VE
 		const auto hostileToParty = [&](RE::Actor* a_actor) {
 			if (a_actor->IsHostileToActor(player)) return true;
 			for (const auto& handle : followers) {
-				if (auto* f = handle.get(); f && a_actor->IsHostileToActor(f)) return true;
+				if (auto* f = const_cast<RE::Actor*>(handle.get()); f && a_actor->IsHostileToActor(f)) return true;
 			}
 			return false;
 		};
@@ -946,7 +946,8 @@ namespace VE
 		for (auto* actor : nearby) {
 			if (!actor->IsInCombat() || !hostileToParty(actor)) continue;
 			activeHostiles.push_back(actor);
-			if (auto* target = actor->GetActorRuntimeData().currentCombatTarget.get()) {
+			const auto targetHandle = actor->GetActorRuntimeData().currentCombatTarget;
+			if (auto* target = targetHandle.get()) {
 				if (target != player && !target->IsPlayerTeammate() &&
 					!target->IsHostileToActor(player) && !target->IsDead()) {
 					lastAllyCombatant = RE::NiPointer<RE::Actor>{ target };

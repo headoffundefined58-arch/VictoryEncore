@@ -150,7 +150,7 @@ namespace
 		if (it == g_clips.end()) {
 			if (g_clips.size() >= 32) return false;
 			auto mode = std::uint8_t{};
-			std::memcpy(&mode, static_cast<const std::byte*>(a_clip) + kOffMode, 1);
+			std::memcpy(&mode, static_cast<const std::byte*>(static_cast<const void*>(a_clip)) + kOffMode, 1);
 			SavedClip saved;
 			saved.epoch = p.epoch;
 			saved.playbackSpeed = ReadF32(a_clip, kOffPlaybackSpeed);
@@ -176,7 +176,7 @@ namespace
 		WriteF32(a_clip, kOffLocalTime, time);
 		WriteF32(a_clip, kOffTime, time);
 		if (control) {
-			WriteF32(control, kCtrlOffLocalTime, time);
+			WriteF32(const_cast<void*>(control), kCtrlOffLocalTime, time);
 		}
 		return true;
 	}
