@@ -141,7 +141,11 @@ namespace
 		// MO2 redirects GetPrivateProfileStringW to the active profile's ini.
 		wchar_t buf[64]{};
 		::GetPrivateProfileStringW(L"General", L"sLanguage", L"", buf, 64, L"skyrim.ini");
-		if (buf[0]) return std::string(buf, wcslen(buf));
+		if (buf[0]) {
+			char out[128]{};
+			std::wcstombs(out, buf, sizeof(out) - 1);
+			return std::string(out);
+		}
 
 		const std::filesystem::path candidates[] = {
 			"skyrimcustom.ini",

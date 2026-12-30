@@ -51,11 +51,6 @@ namespace
 		}
 	}
 
-	RE::NiQuaternion YawQuaternion(float a_degrees)
-	{
-		const float rad = a_degrees * 0.0174532925f * 0.5f;
-		return RE::NiQuaternion{ std::cos(rad), 0.0f, 0.0f, std::sin(rad) };
-	}
 }
 
 namespace VE
@@ -608,11 +603,9 @@ namespace VE
 				if (i > 0) {
 					const float nx = base.x + off.x * sinA + off.y * cosA;
 					const float ny = base.y + off.x * cosA - off.y * sinA;
-					actor->SetPosition(nx, ny, base.z);
+					actor->SetPosition(RE::NiPoint3{ nx, ny, base.z }, true);
 				}
-				if (auto* node = actor->Get3D(false)) {
-					node->local.rotate = YawQuaternion(lead->GetAngleZ() + off.angle);
-				}
+				actor->SetRotationZ(lead->GetAngleZ() + off.angle);
 			}
 		}
 	}
@@ -621,7 +614,7 @@ namespace VE
 	{
 		for (const auto& backup : stageBackup) {
 			if (auto* actor = backup.actor.get(); actor && !actor->IsDead()) {
-				actor->SetPosition(backup.position);
+				actor->SetPosition(backup.position, true);
 				actor->SetCollision(backup.collision);
 				actor->EnableAI(backup.aiEnabled);
 			}
@@ -665,7 +658,7 @@ namespace VE
 			}
 			if (cfg.unequipShield) {
 				if (auto* left = actor->GetEquippedEntryData(true)) {
-					if (auto* arm = left->GetItem()->As<RE::TESObjectARMO>()) {
+					if (auto* arm = left->GetObject()->As<RE::TESObjectARMO>()) {
 						if (arm->HasKeywordString("WeapTypeShield")) {
 							UnequipSlot(actor, arm);
 						}
