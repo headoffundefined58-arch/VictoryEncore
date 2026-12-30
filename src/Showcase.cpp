@@ -315,7 +315,7 @@ namespace VE
 		item.timestamp = clock;
 		item.holder = RE::NiPointer<RE::Actor>{ a_performer };
 		RE::Actor* attacker = a_performer;
-		if (finisher && (a_performer->IsDead() || a_performer->IsDying())) {
+		if (finisher && a_performer->IsDead()) {
 			if (auto* killer = a_performer->GetKiller()) {
 				attacker = killer;
 			}
@@ -421,7 +421,7 @@ namespace VE
 		killCount = 0;
 		lastVictim.reset();
 
-		CollectFollowers();
+		(void)CollectFollowers();
 
 		auto* processLists = RE::ProcessLists::GetSingleton();
 		if (processLists) {
