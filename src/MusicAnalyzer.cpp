@@ -16,14 +16,15 @@
 
 #ifdef VE_STANDALONE_ANALYZER
 // Minimal spdlog shim so the exact analyzer TU can be unit-tested offline.
+#include <cstdio>
 namespace spdlog
 {
 	template <class... Args>
-	inline void info(const char*, Args&&...) {}
+	inline void info(const char* fmt, Args&&...) { std::printf("[info] %s\n", fmt); }
 	template <class... Args>
-	inline void warn(const char*, Args&&...) {}
+	inline void warn(const char* fmt, Args&&...) { std::printf("[warn] %s\n", fmt); }
 	template <class... Args>
-	inline void error(const char*, Args&&...) {}
+	inline void error(const char* fmt, Args&&...) { std::printf("[error] %s\n", fmt); }
 }
 #endif
 
