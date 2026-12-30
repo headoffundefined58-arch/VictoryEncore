@@ -83,8 +83,6 @@ namespace VE
 		bool                                 npcMode{ false };
 		RE::NiPointer<RE::Actor>             winner{};
 		std::vector<RE::NiPointer<RE::Actor>> stagePerformers{};
-		float                                danceReapplyTimer{ 0.0f };
-		int                                  danceReapplyLeft{ 0 };
 
 		std::unordered_set<std::string>      knownKillmoves{};
 		std::vector<CapturedAction>          plan{};
@@ -99,21 +97,13 @@ namespace VE
 		float                                savedWorldFOV{ 0.0f };
 		RE::ActorHandle                      savedCameraTarget{};
 
-		bool                                 encoreRequested{ false };
-		float                                lastEncoreKeyTime{ -100.0f };
-		bool                                 hotkeyDownPrev{ false };
-		int                                  encoreCount{ 0 };
-
 		bool                                 previewMode{ false };
 		int                                  previewToken{ 0 };
 
 		RE::BSSoundHandle                    musicHandle{};
-		RE::TESGlobal*                       danceTokenGlobal{ nullptr };
-		RE::TESFaction*                      stagePerformerFaction{ nullptr };
 		RE::TESFaction*                      currentFollowerFaction{ nullptr };
 		RE::BGSKeyword*                      humanoidKeyword{ nullptr };
 		std::string                          currentMusicEdid{};
-		int                                  activeDanceToken{ 0 };
 		int                                  lastDanceToken{ 0 };
 
 		std::array<RE::TESObjectLIGH*, 3>    stageLightBases{ nullptr, nullptr, nullptr };
@@ -139,8 +129,6 @@ namespace VE
 		void BuildMontagePlan(float a_introEnd);
 		void StartShowcase(RE::Actor* a_winner, bool a_npcMode);
 		void StartDance();
-		void TriggerCatalogDance(RE::Actor* a_actor, int a_token);
-		void ClearCatalogDance(RE::Actor* a_actor);
 		void AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors);
 		void ClearStagePerformers();
 		void StartFadeOut();

@@ -1,16 +1,19 @@
-# Fast offline validation of the exact MusicAnalyzer.cpp used by the DLL.
+# Fast offline validation of the exact analyzer, dance catalog and replay
+# planner code used by the DLL.
 name: analyzer test
 
 on:
   push:
     paths:
-      - 'src/MusicAnalyzer.*'
+      - 'src/**'
       - 'tests/**'
+      - 'data/**'
+      - 'config/**'
       - '.github/workflows/analyzer-test.yml'
   workflow_dispatch:
 
 jobs:
-  test_analyzer:
+  test_offline:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,4 +25,13 @@ jobs:
             tests/analyzer_test.cpp src/MusicAnalyzer.cpp /Fe:analyzer_test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./analyzer_test.exe data/Sound/SFX/VictoryEncore/showcase.wav
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compile and run dance catalog and intro replay tests
+        shell: pwsh
+        run: |
+          & cl /nologo /EHsc /std:c++23 /utf-8 /I src -DVE_STANDALONE_DANCE `
+            tests/framework_test.cpp src/DanceLibrary.cpp /Fe:framework_test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./framework_test.exe data/SKSE/Plugins/VictoryEncore/FNIS_Lets_dance_again_List.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

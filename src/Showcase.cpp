@@ -1,10 +1,11 @@
 #include "PCH.h"
 
 #include "Showcase.h"
-#include "Platform.h"
 #include "DanceLibrary.h"
+#include "DancePlayback.h"
 #include "MusicAnalyzer.h"
 #include "MusicCatalog.h"
+#include "ReplayPlanner.h"
 
 #include <algorithm>
 #include <cmath>
@@ -19,18 +20,11 @@ namespace
 	constexpr const char* kKillmoveTable = "Data\\SKSE\\Plugins\\VictoryEncore\\killmoves.txt";
 	constexpr const char* kKillmoveTableAlt = "..\\Data\\SKSE\\Plugins\\VictoryEncore\\killmoves.txt";
 	constexpr const char* kPluginName = "VictoryEncore.esl";
-	constexpr const char* kDanceStudioPlugin = "DanceStudioData.esl";
 
 	constexpr RE::FormID kLocalStageKey = 0x006;
 	constexpr RE::FormID kLocalStageRim = 0x007;
 	constexpr RE::FormID kLocalStageFill = 0x008;
-	// LDA / Let's Dance Again playback selector (DanceStudioData.esl).
-	constexpr RE::FormID kLdaSelectedSong = 0x800;
-	constexpr RE::FormID kLdaParticipants = 0x802;
 
-	constexpr std::size_t kMaxCaptured = 64;
-	constexpr const char* kDanceTokenGlobal = "DanceStudioSelectedSong";
-	constexpr const char* kStagePerformerFaction = "DanceStudioParticipants";
 	constexpr const char* kDanceResetEvent = "IdleForceDefaultState";
 
 	std::string Lower(std::string a_value)
@@ -137,17 +131,7 @@ namespace VE
 		stageLightBases[0] = LookupLocal<RE::TESObjectLIGH>(kLocalStageKey);
 		stageLightBases[1] = LookupLocal<RE::TESObjectLIGH>(kLocalStageRim);
 		stageLightBases[2] = LookupLocal<RE::TESObjectLIGH>(kLocalStageFill);
-		// Drive LDA's stock OAR conditions (DanceStudioData.esl 0x800 / 0x802)
-		// instead of generating a competing OAR dance pack.
-		auto* dh = RE::TESDataHandler::GetSingleton();
-		danceTokenGlobal = dh ? dh->LookupForm<RE::TESGlobal>(kLdaSelectedSong, kDanceStudioPlugin) : nullptr;
-		stagePerformerFaction = dh ? dh->LookupForm<RE::TESFaction>(kLdaParticipants, kDanceStudioPlugin) : nullptr;
-		if (!danceTokenGlobal) {
-			danceTokenGlobal = RE::TESForm::LookupByEditorID<RE::TESGlobal>(kDanceTokenGlobal);
-		}
-		if (!stagePerformerFaction) {
-			stagePerformerFaction = RE::TESForm::LookupByEditorID<RE::TESFaction>(kStagePerformerFaction);
-		}
+		DancePlayback::Get().ResolveForms();
 		currentFollowerFaction = RE::TESForm::LookupByEditorID<RE::TESFaction>("CurrentFollowerFaction");
 		humanoidKeyword = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("ActorTypeHumanoid");
 
@@ -163,11 +147,9 @@ namespace VE
 				es->AddEventSink<RE::TESDeathEvent>(deathSink);
 			}
 		}
-		spdlog::info("[VictoryEncore] forms: lights={}/{}/{} danceTokenGlobal={} "
-		             "performerFaction={} followerFaction={} humanoidKw={}",
+		spdlog::info("[VictoryEncore] forms: lights={}/{}/{} followerFaction={} humanoidKw={}",
 			stageLightBases[0] != nullptr, stageLightBases[1] != nullptr,
-			stageLightBases[2] != nullptr, danceTokenGlobal != nullptr,
-			stagePerformerFaction != nullptr, currentFollowerFaction != nullptr,
+			stageLightBases[2] != nullptr, currentFollowerFaction != nullptr,
 			humanoidKeyword != nullptr);
 	}
 
@@ -227,10 +209,6 @@ namespace VE
 		segmentTimes.clear();
 		planIndex = 0;
 		activeSection = MusicSectionType::kIntro;
-		encoreRequested = false;
-		encoreCount = 0;
-		hotkeyDownPrev = false;
-		activeDanceToken = 0;
 		lastDanceToken = 0;
 	}
 
@@ -489,54 +467,19 @@ namespace VE
 			return;
 		}
 
-		std::vector<CapturedAction> finishers;
-		std::vector<CapturedAction> attacks;
-		for (const auto& c : captured) {
-			(c.finisher ? finishers : attacks).push_back(c);
+		const auto scheduled = PlanIntroReplay(captured, montageTarget,
+			cfg.finisherPriority, [](const CapturedAction& a) { return a.finisher; });
+		plan.reserve(scheduled.actions.size());
+		for (const auto& item : scheduled.actions) {
+			plan.push_back(captured[item.sourceIndex]);
 		}
-		std::vector<CapturedAction> ordered;
-		if (!cfg.finisherPriority || finishers.empty()) {
-			ordered = captured;
-		} else {
-			// Distribute finishers across the intro; the last triggered finisher
-			// always lands right before the verse / dance cue.
-			std::size_t a = 0;
-			for (std::size_t f = 0; f < finishers.size(); ++f) {
-				const std::size_t remaining = attacks.size() - a;
-				const std::size_t groupsLeft = finishers.size() - f;
-				const std::size_t quota = groupsLeft == 1 ? remaining : remaining / groupsLeft;
-				for (std::size_t k = 0; k < quota; ++k) {
-					ordered.push_back(attacks[a++]);
-				}
-				ordered.push_back(finishers[f]);
-			}
-			while (a < attacks.size()) {
-				ordered.push_back(attacks[a++]);
-			}
-		}
-		if (ordered.size() > kMaxCaptured) {
-			ordered.erase(ordered.begin(), ordered.end() - kMaxCaptured);
-		}
-
-		// Give finisher replays extra room so the killmove animation completes.
-		std::vector<float> weights;
-		float totalWeight = 0.0f;
-		for (const auto& c : ordered) {
-			const float w = c.finisher ? 1.6f : 1.0f;
-			weights.push_back(w);
-			totalWeight += w;
-		}
-		segmentTimes.reserve(ordered.size());
-		float cursor = 0.0f;
-		for (float w : weights) {
-			segmentTimes.push_back(cursor);
-			cursor += montageTarget * w / totalWeight;
-		}
-		plan = std::move(ordered);
+		segmentTimes = scheduled.startTimes;
 		segmentDuration = montageTarget / static_cast<float>(plan.size());
-		spdlog::info("[VictoryEncore] intro montage plan: {:.2f}s / {} segments, "
+		const std::size_t finisherCount = std::count_if(captured.begin(), captured.end(),
+			[](const CapturedAction& a) { return a.finisher; });
+		spdlog::info("[VictoryEncore] intro replay plan: intro={:.2f}s / {} segments, "
 		             "finishers={} climaxFinisher={}",
-			montageTarget, plan.size(), finishers.size(),
+			montageTarget, plan.size(), finisherCount,
 			!plan.empty() && plan.back().finisher);
 	}
 
@@ -570,14 +513,10 @@ namespace VE
 		phaseTime = 0.0f;
 		montageTime = 0.0f;
 		musicTimer = 0.0f;
-		encoreRequested = false;
-		encoreCount = 0;
-		lastEncoreKeyTime = -100.0f;
 		victoryArmed = false;
 		followerVictoryArmed = false;
 		combatEndTimer = 0.0f;
 		followerCombatEndTimer = 0.0f;
-		danceReapplyLeft = 0;
 
 		currentMusicEdid = track->edid;
 		PlayMusic(musicHandle, currentMusicEdid);
@@ -686,13 +625,6 @@ namespace VE
 
 	void Showcase::ClearStagePerformers()
 	{
-		for (const auto& handle : stagePerformers) {
-			auto* actor = handle.get();
-			if (!actor) {
-				continue;
-			}
-			ClearCatalogDance(actor);
-		}
 		stagePerformers.clear();
 	}
 
@@ -730,27 +662,19 @@ namespace VE
 
 		phase = Phase::kDance;
 		phaseTime = 0.0f;
-		encoreRequested = false;
-		lastEncoreKeyTime = -100.0f;
-		hotkeyDownPrev = Platform::IsKeyDown(cfg.encoreKey);
 
 		const auto& lib = DanceLibrary::Get();
+		const DanceEntry* entry = nullptr;
 		if (cfg.useCatalogDance && !lib.Entries().empty()) {
-			const DanceEntry* entry = cfg.danceToken > 0
+			entry = cfg.danceToken > 0
 				? lib.ByToken(cfg.danceToken)
 				: lib.PickRandom(lastDanceToken);
-			if (entry) {
-				activeDanceToken = entry->token;
-				lastDanceToken = entry->token;
-				for (const auto& handle : performers) {
-					if (auto* actor = handle.get()) {
-						TriggerCatalogDance(actor, entry->token);
-					}
-				}
-				spdlog::info("[VictoryEncore] random catalog dance: token={} '{}' performers={}",
-					entry->token, entry->title, performers.size());
-			}
-		} else {
+		}
+		if (entry) {
+			lastDanceToken = entry->token;
+			const float bodyLen = std::max(0.0f, MusicLen() - IntroEnd());
+			DancePlayback::Get().Start(performers, *entry, bodyLen);
+		} else if (!cfg.danceEvent.empty()) {
 			for (const auto& handle : performers) {
 				if (auto* actor = handle.get()) {
 					actor->NotifyAnimationGraph(RE::BSFixedString(cfg.danceEvent.c_str()));
@@ -763,33 +687,6 @@ namespace VE
 			center->GetName(), cameraOwned);
 	}
 
-	void Showcase::TriggerCatalogDance(RE::Actor* a_actor, int a_token)
-	{
-		if (!a_actor || a_actor->IsDead()) {
-			return;
-		}
-		// Goroshi "Let's Dance Again" stock FNIS behavior: each dance is a direct
-		// animation graph event (lda001..lda208). The DLL only selects and fires it.
-		const auto* entry = DanceLibrary::Get().ByToken(a_token);
-		if (!entry || entry->event.empty()) {
-			spdlog::warn("[VictoryEncore] dance event for token {} not found", a_token);
-			return;
-		}
-		a_actor->NotifyAnimationGraph(RE::BSFixedString(entry->event.c_str()));
-		danceReapplyTimer = 0.0f;
-		danceReapplyLeft = 3;
-		spdlog::info("[VictoryEncore] trigger LDA dance '{}' ({}) actor={}",
-			entry->event, entry->title, a_actor->GetName());
-	}
-
-	void Showcase::ClearCatalogDance(RE::Actor* a_actor)
-	{
-		if (!a_actor || a_actor->IsDead()) {
-			return;
-		}
-		a_actor->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
-	}
-
 	void Showcase::StartFadeOut()
 	{
 		phase = Phase::kFadeOut;
@@ -797,11 +694,10 @@ namespace VE
 		StopMusic(musicHandle);
 		ClearStageLights();
 		RestoreBones();
-		activeDanceToken = 0;
-		danceReapplyLeft = 0;
+		DancePlayback::Get().Stop();
 		ClearStagePerformers();
 		RestoreCamera();
-		spdlog::info("[VictoryEncore] normal stop (encores={}, npcMode={})", encoreCount, npcMode);
+		spdlog::info("[VictoryEncore] showcase finished (npcMode={})", npcMode);
 		winner.reset();
 		npcMode = false;
 	}
@@ -811,21 +707,14 @@ namespace VE
 		StopMusic(musicHandle);
 		ClearStageLights();
 		RestoreBones();
-		activeDanceToken = 0;
-		danceReapplyLeft = 0;
+		DancePlayback::Get().Stop();
 		ClearStagePerformers();
 		RestoreCamera();
-		if (phase != Phase::kIdle) {
-			if (auto* player = RE::PlayerCharacter::GetSingleton(); player && !player->IsDead()) {
-				player->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
-			}
-		}
 		phase = Phase::kIdle;
 		plan.clear();
 		segmentTimes.clear();
 		planIndex = 0;
 		activeSection = MusicSectionType::kIntro;
-		encoreRequested = false;
 		winner.reset();
 		npcMode = false;
 	}
@@ -855,11 +744,10 @@ namespace VE
 		ResolveForms();
 		previewMode = true;
 		previewToken = a_token;
-		activeDanceToken = a_token;
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
 		SpawnStageLights(player);
-		TriggerCatalogDance(player, a_token);
+		DancePlayback::Get().Start({ player }, *entry, 3600.0f);
 		const std::string edid = currentMusicEdid.empty()
 			? Settings::Get().musicSound : currentMusicEdid;
 		PlayMusic(musicHandle, edid);
@@ -874,8 +762,7 @@ namespace VE
 		}
 		previewMode = false;
 		previewToken = 0;
-		activeDanceToken = 0;
-		danceReapplyLeft = 0;
+		DancePlayback::Get().Stop();
 		StopMusic(musicHandle);
 		ClearStageLights();
 		ClearStagePerformers();
@@ -918,8 +805,8 @@ namespace VE
 		void Showcase::ApplyProceduralDance(RE::Actor* a_centerActor)
 	{
 		const auto& cfg = Settings::Get();
-		if (npcMode || activeDanceToken != 0 || !cfg.danceEvent.empty()) {
-			return;  // OAR dance drives the animation
+		if (npcMode || DancePlayback::Get().IsActive() || !cfg.danceEvent.empty()) {
+			return;  // LDA dance drive owns the animation
 		}
 		auto* node3d = a_centerActor ? a_centerActor->Get3D(false) : nullptr;
 		if (!node3d) {
@@ -1037,16 +924,13 @@ namespace VE
 			if (auto* center = winner.get()) {
 				SpawnStageLights(center);
 			}
-		} else if (a_section == MusicSectionType::kOutro) {
-			// Let the current dance finish instead of restarting the loop.
-			danceReapplyLeft = 0;
 		}
+		DancePlayback::Get().OnSection(a_section);
 		activeSection = a_section;
 	}
 
 	void Showcase::UpdateDance(float a_delta)
 	{
-		const auto& cfg = Settings::Get();
 		phaseTime += a_delta;
 		musicTimer += a_delta;
 		ApplyProceduralDance(winner.get());
@@ -1056,34 +940,8 @@ namespace VE
 			OnSectionChanged(section);
 		}
 
-		const bool keyDown = Platform::IsKeyDown(cfg.encoreKey);
-		if (keyDown && !hotkeyDownPrev) {
-			lastEncoreKeyTime = clock;
-			encoreRequested = true;
-			spdlog::info("[VictoryEncore] encore key pressed -> will not stop dance/music");
-		}
-		hotkeyDownPrev = keyDown;
-
-		const bool keepGoing = keyDown || encoreRequested ||
-			(clock - lastEncoreKeyTime <= cfg.encoreWindow);
 		if (musicTimer >= MusicLen()) {
-			if (keepGoing) {
-				musicTimer = 0.0f;
-				PlayMusic(musicHandle, currentMusicEdid);
-				encoreRequested = false;
-				activeSection = MusicSectionType::kVerse;
-				if (const auto* entry = DanceLibrary::Get().ByToken(activeDanceToken)) {
-					for (const auto& handle : stagePerformers) {
-						if (auto* actor = handle.get(); actor && !actor->IsDead()) {
-							actor->NotifyAnimationGraph(RE::BSFixedString(entry->event.c_str()));
-						}
-					}
-				}
-				++encoreCount;
-				spdlog::info("[VictoryEncore] ENCORE #{}: continuing dance + music", encoreCount);
-			} else {
-				StartFadeOut();
-			}
+			StartFadeOut();
 		}
 	}
 
@@ -1147,22 +1005,8 @@ namespace VE
 		}
 		(void)a_centerActor;
 
-		// Re-send the FNIS dance event a few times right after starting so a
-		// busy animation graph picks up the selected ldaNNN clip reliably.
-		if ((phase == Phase::kDance || previewMode) && danceReapplyLeft > 0) {
-			danceReapplyTimer += a_delta;
-			if (danceReapplyTimer >= 0.40f) {
-				danceReapplyTimer = 0.0f;
-				--danceReapplyLeft;
-				const auto* entry = DanceLibrary::Get().ByToken(activeDanceToken);
-				if (entry && !entry->event.empty()) {
-					for (const auto& handle : stagePerformers) {
-						if (auto* actor = handle.get(); actor && !actor->IsDead()) {
-							actor->NotifyAnimationGraph(RE::BSFixedString(entry->event.c_str()));
-						}
-					}
-				}
-			}
+		if (phase == Phase::kDance || previewMode) {
+			DancePlayback::Get().Update(a_delta);
 		}
 	}
 

@@ -1,6 +1,17 @@
-#include "PCH.h"
-
 #include "DanceLibrary.h"
+
+#ifdef VE_STANDALONE_DANCE
+// Minimal spdlog shim so the exact catalog parser TU can be unit-tested offline.
+namespace spdlog
+{
+	template <class... Args>
+	inline void info(const char*, Args&&...) {}
+	template <class... Args>
+	inline void warn(const char*, Args&&...) {}
+	template <class... Args>
+	inline void error(const char*, Args&&...) {}
+}
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -20,6 +31,8 @@ namespace
 	constexpr const char* kCatalogAlt = "..\\Data\\SKSE\\Plugins\\VictoryEncore\\dances.txt";
 	constexpr const char* kGoroshiList =
 		"Data\\meshes\\actors\\character\\animations\\Lets_dance_again\\FNIS_Lets_dance_again_List.txt";
+	constexpr const char* kGoroshiListCopy =
+		"Data\\SKSE\\Plugins\\VictoryEncore\\FNIS_Lets_dance_again_List.txt";
 	constexpr const char* kGoroshiSound = "Data\\sound\\fx\\LDA";
 	constexpr const char* kLdaStudioRel =
 		"Data\\meshes\\actors\\character\\animations\\OpenAnimationReplacer\\Dance Studio";
@@ -157,38 +170,75 @@ namespace
 	bool LoadGoroshiLDA(std::vector<VE::DanceEntry>& a_out)
 	{
 		namespace fs = std::filesystem;
-		const auto listPath = ResolvePath(kGoroshiList);
+		auto listPath = ResolvePath(kGoroshiList);
+		if (listPath.empty()) {
+			listPath = ResolvePath(kGoroshiListCopy);
+		}
 		if (listPath.empty()) {
 			return false;
 		}
 		std::error_code ec;
-		// Map lowercased music stem -> display name without extension.
-		std::unordered_map<std::string, std::pair<std::string, std::string>> musicByStem;
+		std::vector<std::string> musicStems;
 		const auto soundDir = ResolvePath(kGoroshiSound);
 		if (!soundDir.empty()) {
 			for (fs::directory_iterator it(soundDir, ec), end; !ec && it != end; it.increment(ec)) {
 				if (!it->is_regular_file(ec)) continue;
 				const auto ext = it->path().extension().string();
 				if (Lower(ext) != ".xwm" && Lower(ext) != ".wav") continue;
-				const std::string stem = it->path().stem().string();
-				const std::string file = it->path().filename().string();
-				musicByStem[Lower(stem)] = { stem, file };
+				musicStems.push_back(it->path().stem().string());
 			}
 		}
-
 		std::ifstream f(listPath);
 		if (!f.is_open()) {
 			return false;
 		}
+		const std::string text((std::istreambuf_iterator<char>(f)),
+			std::istreambuf_iterator<char>());
+		if (!VE::DanceLibrary::ParseGoroshiList(text, musicStems, a_out)) {
+			return false;
+		}
+		spdlog::info("[VictoryEncore] Goroshi LDA FNIS catalog: {} dances from '{}'",
+			a_out.size(), listPath.string());
+		return true;
+	}
+}
+
+namespace VE
+{
+	DanceLibrary& DanceLibrary::Get()
+	{
+		static DanceLibrary instance;
+		return instance;
+	}
+
+	bool DanceLibrary::ParseGoroshiList(const std::string& a_text,
+		const std::vector<std::string>& a_musicStems,
+		std::vector<DanceEntry>& a_out)
+	{
+		std::unordered_map<std::string, std::string> musicByStem;
+		for (const auto& stem : a_musicStems) {
+			musicByStem[Lower(stem)] = stem;
+		}
+		a_out.clear();
+		std::istringstream stream(a_text);
 		std::string line;
-		while (std::getline(f, line)) {
+		while (std::getline(stream, line)) {
 			if (!line.empty() && line.back() == '\r') line.pop_back();
-			if (line.empty() || line[0] == '\'') continue;  // FNIS comments, incl. "' Cameras"
+			if (line.empty() || line[0] == '\'') continue;  // FNIS comments
 			std::istringstream ss(line);
 			std::vector<std::string> tok;
 			std::string part;
 			while (ss >> part) tok.push_back(part);
-			for (std::size_t i = 0; i + 1 < tok.size(); ++i) {
+			if (tok.size() < 3) continue;
+			const std::string& type = tok[0];
+			if (type != "b" && type != "o" && type != "s" && type != "S" && type != "+") {
+				continue;  // Version line etc.
+			}
+			const std::string& flags = tok[1];
+			const bool acyclic = flags.find("-a") != std::string::npos;
+			const bool headTracking = flags.find("-h") != std::string::npos;
+
+			for (std::size_t i = 2; i + 1 < tok.size(); ++i) {
 				const std::string& ev = tok[i];
 				if (ev.size() < 4 || Lower(ev.substr(0, 3)) != "lda") continue;
 				int num = 0;
@@ -208,8 +258,8 @@ namespace
 				std::string music;
 				const auto match = musicByStem.find(Lower(stem));
 				if (match != musicByStem.end()) {
-					title = match->second.first;
-					music = match->second.second;
+					title = match->second;
+					music = match->second;
 				} else {
 					// e.g. "12fan1.hkx" <-> "12fan.xwm"
 					std::string trimmed = stem;
@@ -218,17 +268,20 @@ namespace
 					}
 					const auto m2 = musicByStem.find(Lower(trimmed));
 					if (m2 != musicByStem.end()) {
-						title = m2->second.first;
-						music = m2->second.second;
+						title = m2->second;
+						music = m2->second;
 					}
 				}
 				if (title.empty()) title = ev;
 
-				VE::DanceEntry e;
+				DanceEntry e;
 				e.token = num;
 				e.title = std::move(title);
 				e.event = ev;
+				e.hkx = hkx;
 				e.music = std::move(music);
+				e.acyclic = acyclic;
+				e.headTracking = headTracking;
 				a_out.push_back(std::move(e));
 				break;
 			}
@@ -236,21 +289,10 @@ namespace
 		if (a_out.empty()) {
 			return false;
 		}
-		std::sort(a_out.begin(), a_out.end(), [](const VE::DanceEntry& a, const VE::DanceEntry& b) {
+		std::sort(a_out.begin(), a_out.end(), [](const DanceEntry& a, const DanceEntry& b) {
 			return a.token < b.token;
 		});
-		spdlog::info("[VictoryEncore] Goroshi LDA FNIS catalog: {} dances from '{}'",
-			a_out.size(), listPath.string());
 		return true;
-	}
-}
-
-namespace VE
-{
-	DanceLibrary& DanceLibrary::Get()
-	{
-		static DanceLibrary instance;
-		return instance;
 	}
 
 	void DanceLibrary::Load()

@@ -16,8 +16,6 @@ namespace VE
 		std::string menuLanguage{};                    // empty = Skyrim's language; else translation file stem
 
 		// Engine parameters (INI only).
-		int         encoreKey{ 0x79 };                 // VK_F10
-		float       encoreWindow{ 3.0f };
 		float       victoryDelay{ 1.2f };
 		float       enemySearchRadius{ 12000.0f };
 		int         minKills{ 1 };

@@ -173,8 +173,6 @@ namespace VE
 		s.addPartners = GetBool(map, "baddpartners", GetBool(map, "bdancewithfollowers", true));
 		s.dancePartners = SplitList(GetStr(map, "dancepartners", ""));
 
-		s.encoreKey = GetInt(map, "encorekey", 0x79);
-		s.encoreWindow = GetFloat(map, "encorewindow", 3.0f);
 		s.victoryDelay = GetFloat(map, "victorydelay", 1.2f);
 		s.enemySearchRadius = GetFloat(map, "enemysearchradius", 12000.0f);
 		s.minKills = GetInt(map, "minkills", 1);
@@ -239,8 +237,6 @@ namespace VE
 			{ "baddpartners", s.addPartners ? "1" : "0" },
 			{ "dancepartners", partners },
 			{ "menulanguage", s.menuLanguage },
-			{ "encorekey", fmt::format("0x{:X}", s.encoreKey) },
-			{ "encorewindow", fmt::format("{:.2f}", s.encoreWindow) },
 			{ "victorydelay", fmt::format("{:.2f}", s.victoryDelay) },
 			{ "enemysearchradius", fmt::format("{:.1f}", s.enemySearchRadius) },
 			{ "minkills", std::to_string(s.minKills) },
@@ -296,8 +292,7 @@ namespace VE
 			const std::string k = values[i].first;
 			std::string want;
 			if (k == "bplayervictory" || k == "bfollowervictory" || k == "bnpcvictory" ||
-			    k == "baddpartners" || k == "dancepartners" || k == "menulanguage" ||
-			    k == "encorekey" || k == "encorewindow") {
+			    k == "baddpartners" || k == "dancepartners" || k == "menulanguage") {
 				want = "General";
 			} else if (k == "victorydelay" || k == "enemysearchradius" || k == "minkills") {
 				want = "Combat";

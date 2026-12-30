@@ -1,0 +1,292 @@
+' Format:	<type> -<option,option,...> <AnimEvent> <Animation File> [<AnimObject CK> ...]
+'		type: 	b (basic)
+'				o (animated object animation, 1 or more AnimObjects)
+'				s (sequenced animation (SA), 1st animation)
+'				S (sequenced animation (SA) optimized, 1st animation)
+'				+ (sequenced animation (SA), 2nd to last animation)
+'		option: a (acyclic) 					default: cyclic
+'				h (headtracking remains) 		default: headtracking off
+'               Tn (transition "Next Clip")		prevent pose change after acyclic animation - default: "IdleForceDefaultState"
+'				B<n.m> (blend time n.m sec)		default: 0.6 sec
+'				k (known animation)				animation is part of vanilla or another mod (no need to make a physical copy)
+'				o (only type "s" or "+")		this part of a an SA uses the following AnimObject(s))
+'
+'		<Animation File> relative to Animations\<mod name>. With -k option use "..\<original_mod>\<file_name>"
+'
+'		A Sequenced Animation (SA) is a sequence of individually parametrized animations. 
+'		Acyclic SA animations automatically transition into the next animation. To leave a cyclic animation you need to call
+'		SendAnimEvent() to the next or any other AnimEvent in the SA. The last SA animation should to by acyclic (-a).
+'		After the last animation "<last_event_name>_DONE" is sent, which can be caught by RegisterForAnimationEvent()/OnAnimationEvent().
+'		Optimized SA ("S") will reduce some or all Unequip events between 2 animations with AnimObjects. These Unequip events can cause
+'		flicker effects (depending on AnimObjects). However, jumps between 2 animations in OSA only work properly, if start anim and the 
+'		anim BEFORE the target anim have the same AnimObjects and Headtracking options. 
+'		(e.g. jump from anim 5 to anim 3 (three): then anim 5 and anim 2 (TWO!) must have the same AnimObjects and Headtracking options)
+
+' Examples:
+' b -a,h,Tn,B1.2 MyAnimEvent1 MyAnimFile1.hkx
+' o -h MyAnimEvent2 AnimationWithAO.hkx MyAnimObject01 MyAnimObject02
+' s -a SA1entry SAanim1.hkx  
+' + -h,o,k SA1loop ..\OtherMod\OtherModAnim.hkx MYAnimObject03
+' + -a SA1exit SAanim3.hkx
+
+' AnimEvents and Animation File names have to be unique through all mods (even for files in different folders)
+' so it's a good idea use mod specific abbreviations for all your names
+
+
+' ASX_Spells: temporary file names
+' c50-c89 c160-c199 c270-c299 a10-a49 o10-o34 b10-b34
+Version v.1.1
+
+b -a,h lda001 getupandmove.hkx
+b -a,h lda002 justdance.hkx
+b -a,h lda003 breakeven.hkx
+b -a,h lda004 girls.hkx
+b -a,h lda005 scream.hkx
+b -a,h lda006 rundevilrun.hkx
+b -a,h lda007 glide.hkx
+b -a,h lda008 freelytomorrow.hkx
+b -a,h lda009 jagger.hkx
+b -a,h lda010 sm.hkx
+b -a,h lda011 Outtayourmind.hkx
+b -a,h lda012 maskedbitch.hkx
+b -a,h lda013 oneredleaf.hkx
+b -a,h lda014 mozaicroll.hkx
+b -a,h lda015 kokoro.hkx
+b -a,h lda016 eazydance.hkx
+b -a,h lda017 rihanna.hkx
+b -a,h lda018 daybreak.hkx
+b -a,h lda019 ifantasy.hkx
+b -a,h lda020 haruharu.hkx
+b -a,h lda021 heartofmarionette.hkx
+b -a,h lda022 jingzhong.hkx
+b -a,h lda023 baji.hkx
+b -a,h lda024 sarara.hkx
+b -a,h lda025 tellme.hkx
+b -a,h lda026 weifengtang.hkx
+
+b -a,h,o lda027 poledance.hkx xAnimatedPole
+
+
+b -a,h lda101 12fan1.hkx
+b -a,h lda102 12fan2.hkx
+b -a,h lda103 lianqi1.hkx
+b -a,h lda104 lianqi2.hkx
+b -a,h lda105 Cantarella1.hkx
+b -a,h lda106 Cantarella2.hkx
+
+b -a,h lda201 perfume1.hkx
+b -a,h lda202 perfume2.hkx
+b -a,h lda203 perfume3.hkx
+b -a,h lda204 meisou1.hkx
+b -a,h lda205 meisou2.hkx
+b -a,h lda206 meisou3.hkx
+b -a,h lda207 breeze1.hkx
+b -a,h lda208 breeze2.hkx
+b -a,h lda209 breeze3.hkx
+
+b -a,h lda301 night1.hkx
+b -a,h lda302 night2.hkx
+b -a,h lda303 night3.hkx
+b -a,h lda304 night4.hkx
+
+b -a,h lda401 SC1.hkx
+b -a,h lda402 SC2.hkx
+b -a,h lda403 SC3.hkx
+b -a,h lda404 SC4.hkx
+b -a,h lda405 SC5.hkx
+
+b -a,h lda601 honey1.hkx
+b -a,h lda602 honey2.hkx
+b -a,h lda603 honey3.hkx
+b -a,h lda604 honey4.hkx
+b -a,h lda605 honey5.hkx
+b -a,h lda606 honey6.hkx
+b -a,h lda607 honey7.hkx
+
+b -a,h lda901 onetwothree1.hkx
+b -a,h lda902 onetwothree2.hkx
+b -a,h lda903 onetwothree3.hkx
+b -a,h lda904 onetwothree4.hkx
+b -a,h lda905 onetwothree5.hkx
+b -a,h lda906 onetwothree6.hkx
+b -a,h lda907 onetwothree7.hkx
+b -a,h lda908 onetwothree8.hkx
+b -a,h lda909 onetwothree9.hkx
+b -a,h lda910 onetwothree10.hkx
+
+
+b -a,h lda537 coldwater.hkx
+b -a,h lda538 darkseaadventure.hkx
+b -a,h lda539 followtheleader.hkx
+o -a,h lda540 madlovers.hkx xchair
+b -a,h lda541 mammamia.hkx
+b -a,h lda542 marinedreamin.hkx
+b -a,h lda543 marionette.hkx
+
+b -a,h lda544 crying1.hkx
+b -a,h lda545 crying2.hkx
+b -a,h lda546 crying3.hkx
+b -a,h lda547 crying4.hkx
+
+b -a,h lda548 henry143.hkx
+b -a,h lda549 henry1431.hkx
+
+b -a,h lda550 no91.hkx
+b -a,h lda551 no92.hkx
+
+b -a,h,o lda552 twinkletwinkle1.hkx xmicl
+b -a,h,o lda553 twinkletwinkle2.hkx xmicl
+
+
+b -a,h lda554 lovemeifyoucan.hkx
+
+
+o -a,h lda555 wave1.hkx xobb
+b -a,h lda556 wave2.hkx
+b -a,h lda557 wave3.hkx
+
+b -a,h lda558 timber.hkx
+b -a,h lda559 rough.hkx
+b -a,h lda560 sting.hkx
+b -a,h lda561 lipsaremovin.hkx
+
+b -a,h lda562 distortedprincess1.hkx
+b -a,h lda563 distortedprincess2.hkx
+
+b -a,h,o lda564 polesancesexy.hkx xAnimatedPole
+
+b -a,h,o lda565 spring.hkx xFanred199
+
+b -a,h lda566 shininfuturemix.hkx
+
+b -a,h lda567 dee1.hkx
+b -a,h lda568 dee2.hkx
+
+b -a,h lda569 yushusmoke.hkx
+b -a,h lda570 paradise.hkx
+b -a,h lda571 seve.hkx
+
+b -a,h lda572 youresoclassic.hkx
+b -a,h lda573 youresoclassic1.hkx
+
+b -a,h lda574 firmeye.hkx
+b -a,h lda575 dameyo.hkx
+
+b -a,h lda576 TOXIC.hkx
+b -a,h lda577 StarrySky.hkx
+b -a,h lda578 ShapeOfYou.hkx
+b -a,h lda579 ShakiraDance.hkx
+b -a,h lda580 OverTheMoon.hkx
+b -a,h lda581 NewThang.hkx
+
+b -a,h lda582 CatFeet.hkx
+
+
+b -a,h lda584 MASAYUME_CHASING.hkx
+b -a,h lda585 MakesYouaFighter.hkx
+b -a,h lda586 LUVORATORRRRRY.hkx
+b -a,h lda587 LittleApple.hkx
+b -a,h lda588 Itsmyway.hkx
+b -a,h lda589 Excuseme.hkx
+b -a,h lda590 DNA.hkx
+
+b -a,h lda591 ApplePie.hkx
+b -a,h lda592 AlanWaker.hkx
+b -a,h lda593 Addiction.hkx
+b -a,h lda594 30sexy.hkx
+
+
+'For Music list 2 (new Arrays)
+b -a,h lda2001 goodluck.hkx
+b -a,h lda2002 UnknownMotherGoose.hkx
+b -a,h lda2003 Automatic.hkx
+b -a,h lda2004 ChainedUp.hkx
+b -a,h lda2005 FadeAwayToInvisibleBlack.hkx
+b -a,h lda2006 HotelMoonside.hkx
+b -a,h lda2007 JadeSmoke.hkx
+
+b -a,h lda2008 KimagureMercy1.hkx
+b -a,h lda2009 KimagureMercy2.hkx
+b -a,h lda2010 KimagureMercy3.hkx
+b -a,h lda2011 KimagureMercy4.hkx
+b -a,h lda2012 KimagureMercy5.hkx
+
+b -a,h lda2013 OhMyJuliet1.hkx
+b -a,h lda2014 OhMyJuliet2.hkx
+b -a,h lda2015 OhMyJuliet3.hkx
+
+
+
+b -a,h lda2016 TakinBackMyLove1.hkx
+b -a,h lda2017 TakinBackMyLove2.hkx
+
+b -a,h lda2018 Thriller1.hkx
+b -a,h lda2019 Thriller2.hkx
+b -a,h lda2020 Thriller3.hkx
+b -a,h lda2021 Thriller4.hkx
+b -a,h lda2022 Thriller5.hkx
+b -a,h lda2023 Thriller6.hkx
+b -a,h lda2024 Thriller7.hkx
+
+b -a,h lda2025 UrStyle.hkx
+b -a,h lda2026 WinterHasGone.hkx
+b -a,h lda2027 Baam.hkx
+b -a,h lda2028 step1.hkx
+b -a,h lda2029 step2.hkx
+b -a,h lda2030 step3.hkx
+b -a,h lda2031 PopstarKDA.hkx
+b -a,h lda2032 LikeACatAOA.hkx
+b -a,h lda2033 LuvApink.hkx
+b -a,h lda2034 12SiChunghah.hkx
+b -a,h lda2035 BBoomBBoomMOMOLAND.hkx
+b -a,h lda2036 IamSoHotMOMOLAND.hkx
+b -a,h lda2037 FancyTWICE.hkx
+b -a,h lda2038 TTTWICE.hkx
+b -a,h lda2039 DanceTheNightAway.hkx
+b -a,h lda2040 TWICEFeelSpecial.hkx
+b -a,h lda2041 RedFlavor.hkx
+b -a,h lda2042 GiDaeHae.hkx
+b -a,h lda2043 WiggleWiggle.hkx
+b -a,h lda2044 WiggleWiggle.hkx
+
+
+
+' Cameras
+b -a xmyc001 c1.hkx
+b -a xmyc002 c2.hkx
+b -a xmyc003 c3.hkx
+b -a xmyc004 c4.hkx
+b -a xmyc005 c5.hkx
+b -a xmyc006 c6.hkx
+b -a xmyc007 c7.hkx
+b -a xmyc008 c8.hkx
+b -a xmyc009 c9.hkx
+b -a xmyc010 c10.hkx
+b -a xmyc011 c11.hkx
+b -a xmyc012 c12.hkx
+b -a xmyc013 c13.hkx
+b -a xmyc014 c14.hkx
+b -a xmyc015 c15.hkx
+b -a xmyc016 c16.hkx
+b -a xmyc017 c17.hkx
+b -a xmyc018 c18.hkx
+b -a xmyc019 c19.hkx
+b -a xmyc020 c20.hkx
+b -a xmyc021 c21.hkx
+b -a xmyc022 c22.hkx
+b -a xmyc023 c23.hkx
+b -a xmyc024 c24.hkx
+b -a xmyc025 c25.hkx
+b -a xmyc026 c26.hkx
+b -a xmyc027 c27.hkx
+b -a xmyc028 c28.hkx
+b -a xmyc029 c29.hkx
+b -a xmyc030 c30.hkx
+b -a xmyc031 c31.hkx
+b -a xmyc032 c32.hkx
+b -a xmyc033 c33.hkx
+b -a xmyc034 c34.hkx
+b -a xmyc035 c35.hkx
+b -a xmyc036 c36.hkx
+b -a xmyc037 c37.hkx
+b -a xmyc038 c38.hkx
