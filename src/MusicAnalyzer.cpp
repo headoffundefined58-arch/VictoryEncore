@@ -485,8 +485,14 @@ namespace VE
 		const float peakE = *std::max_element(energy.begin(), energy.end());
 		const float peakV = *std::max_element(presence.begin(), presence.end());
 		const float peakO = *std::max_element(onsets.begin(), onsets.end());
+#ifdef VE_STANDALONE_ANALYZER
+		std::printf("[peaks] %s E=%.6f V=%.6f O=%.6f F=%.6f\n",
+			a_name.c_str(), peakE, peakV, peakO, peakF);
+#endif
+		spdlog::info("[VictoryEncore] feature peaks '{}': E={:.6f} V={:.6f} O={:.6f} F={:.6f}",
+			a_name.c_str(), peakE, peakV, peakO, peakF);
 		if (peakE <= 1e-5f || peakV <= 1e-6f || peakO <= 1e-6f || peakF <= 1e-5f) {
-			spdlog::warn("[VictoryEncore] silent or featureless WAV: '{}'", a_name);
+			spdlog::warn("[VictoryEncore] silent or featureless WAV: '{}'", a_name.c_str());
 			return out;
 		}
 
