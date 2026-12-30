@@ -505,31 +505,33 @@ namespace VE
 		const float span = std::max(0.05f, plateau - baseline);
 		const float enterThr = baseline + 0.30f * span;
 		const float leaveThr = baseline + 0.28f * span;
-		const float stepThr = 0.18f * span;
+		const float peakRms = *std::max_element(energy.begin(), energy.end());
 		const std::size_t stepWin = std::max<std::size_t>(
-			6, static_cast<std::size_t>(1.0f / kHop));
+			6, static_cast<std::size_t>(0.65f / kHop));
 
-		// 1) Intro end: first *step* into the body state, not merely the point
-		//    where a slow build-up crosses an absolute loudness threshold.
-		//    A gradual intro ramp has a small derivative everywhere and a large
-		//    jump at the drop; a quiet intro has a clear first downbeat when the
-		//    verse/vocal enters. Both are caught by the same adaptive step rule.
+		// 1) Intro end: first strong loudness rise into a body-level plateau.
+		//    Minor intro layering (a pad or a soft kick turning on) raises dB
+		//    relative to silence but stays far below the song's peak level;
+		//    requiring post >= 35% of peak rejects those false positives while
+		//    still catching a quiet verse after a quiet intro.
 		std::size_t introIdx = 0;
 		const std::size_t searchStart = std::min(n - 1, stepWin + 1);
 		const std::size_t searchEnd = n > sustainFrames + stepWin
 			? n - sustainFrames - stepWin : searchStart;
 		for (std::size_t i = searchStart; i < searchEnd; ++i) {
-			const float pre = MeanRange(fSlow, i - stepWin, i);
-			const float post = MeanRange(fSlow, i, i + stepWin);
-			if (post >= enterThr && (post - pre) >= stepThr) {
+			const float pre = MeanRange(energy, i - stepWin, i);
+			const float post = MeanRange(energy, i, i + stepWin);
+			if (post >= 0.35f * peakRms && pre > 1e-5f &&
+				post >= 1.7f * pre &&
+				20.0f * std::log10(post / pre) >= 5.0f) {
 				introIdx = SnapToOnset(i, onsets, fNorm,
 					static_cast<std::size_t>(0.3f / kHop), n - sustainFrames);
 				break;
 			}
 		}
 		if (introIdx == 0) {
-			// No pronounced step: fall back to the first sustained rise into
-			// the body state, still fully audio-derived.
+			// No pronounced loudness step: fall back to the first sustained
+			// rise into the body state, still fully audio-derived.
 			for (std::size_t i = searchStart; i + sustainFrames < n; ++i) {
 				if (fSlow[i] < enterThr) {
 					continue;
@@ -563,6 +565,10 @@ namespace VE
 				const std::size_t lookback = std::min(outroIdx,
 					static_cast<std::size_t>(5.0f / kHop));
 				for (std::size_t i = outroIdx; i > outroIdx - lookback; --i) {
+					// Stop at the body plateau; only walk through the decay.
+					if (energy[i - 1] >= 0.60f * peakRms) {
+						break;
+					}
 					if (eNorm[i - 1] <= eNorm[i] + 0.05f) {
 						outroIdx = i - 1;
 					} else {
