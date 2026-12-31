@@ -305,6 +305,56 @@ namespace VE
 		}
 	}
 
+	void LDACameraController::UpdateManual(float a_delta)
+	{
+		if (!active) return;
+		const bool w = Platform::IsKeyDown('W');
+		const bool s = Platform::IsKeyDown('S');
+		const bool a = Platform::IsKeyDown('A');
+		const bool d = Platform::IsKeyDown('D');
+		const bool up = Platform::IsKeyDown('R');
+		const bool down = Platform::IsKeyDown('F');
+		const bool any = w || s || a || d || up || down;
+
+		if (any) {
+			manual = true;
+			returning = false;
+			idleTimer = 0.0f;
+			const RE::NiPoint3 fwd = lastForward;
+			const RE::NiPoint3 right = RE::NiPoint3{ 0.0f, 0.0f, 1.0f }.Cross(fwd);
+			RE::NiPoint3 dir{};
+			if (w) dir = dir + fwd;
+			if (s) dir = dir - fwd;
+			if (d) dir = dir + right;
+			if (a) dir = dir - right;
+			if (up) dir.z += 1.0f;
+			if (down) dir.z -= 1.0f;
+			if (dir.Length() > 1e-4f) {
+				dir = dir / dir.Length();
+				constexpr float kManualSpeed = 260.0f; // units per second
+				manualOffset = manualOffset + dir * (kManualSpeed * a_delta);
+			}
+			return;
+		}
+		if (manual) {
+			idleTimer += a_delta;
+			if (idleTimer >= 3.0f) {
+				manual = false;
+				returning = true;
+				idleTimer = 0.0f;
+				spdlog::info("[VictoryEncore] manual camera idle 3s; resuming automatic camera");
+			}
+		}
+		if (returning) {
+			const float decay = std::exp(-a_delta * 4.0f);
+			manualOffset = manualOffset * decay;
+			if (manualOffset.Length() < 1.0f) {
+				manualOffset = { 0.0f, 0.0f, 0.0f };
+				returning = false;
+			}
+		}
+	}
+
 	void LDACameraController::Update(float a_musicTime, float a_delta)
 	{
 		if (!active) {
@@ -328,6 +378,7 @@ namespace VE
 			if (!BeginOwnership()) return;
 		}
 		EnsureOwned(center);
+		UpdateManual(a_delta);
 
 		// Live follow: the anchor tracks the dancer every frame (root motion
 		// in the choreography moves/turns the actor), exponentially smoothed
@@ -367,7 +418,7 @@ namespace VE
 			forward = forward / forward.Length();
 			lastForward = forward;
 		}
-		ApplyPose(worldPos, forward, fov);
+		ApplyPose(worldPos + manualOffset, forward, fov);
 	}
 
 	void LDACameraController::Stop()
@@ -377,6 +428,10 @@ namespace VE
 		track = nullptr;
 		dancer.reset();
 		active = false;
+		manual = false;
+		returning = false;
+		manualOffset = { 0.0f, 0.0f, 0.0f };
+		idleTimer = 0.0f;
 	}
 
 	// --- IdleCinematicCamera: independent module -------------------------------
@@ -400,11 +455,14 @@ namespace VE
 			return;
 		}
 
-		// Any player input hands the camera straight back to the vanilla idle
-		// camera until the player is idle again.
+		// Manual camera keys (WASD/R/F) interrupt the orbit as well; the
+		// controller owns the offset and the 3 s auto-resume.
+		auto& controller = LDACameraController::Get();
+		controller.UpdateManual(a_delta);
+
+		// Any other player input hands the camera straight back to the vanilla
+		// idle camera until the player is idle again.
 		const bool input =
-			Platform::IsKeyDown('W') || Platform::IsKeyDown('A') ||
-			Platform::IsKeyDown('S') || Platform::IsKeyDown('D') ||
 			Platform::IsKeyDown(VK_LBUTTON) || Platform::IsKeyDown(VK_RBUTTON);
 		if (input) {
 			idleTimer = 0.0f;
@@ -436,7 +494,7 @@ namespace VE
 		if (forward.Length() > 1e-4f) {
 			forward = forward / forward.Length();
 		}
-		LDACameraController::Get().ApplyPose(worldPos, forward, 70.0f);
+		controller.ApplyPose(worldPos + controller.ManualOffset(), forward, 70.0f);
 	}
 
 	void IdleCinematicCamera::Reset()

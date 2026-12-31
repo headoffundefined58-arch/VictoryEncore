@@ -13,6 +13,7 @@
 #include "SessionInputGate.h"
 #include "SMFMenu.h"
 #include "MusicCatalog.h"
+#include "MusicAnalyzer.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -703,6 +704,29 @@ namespace VE
 			Abort();
 			return;
 		}
+		// Custom music drives the intro length: analyze the custom track
+		// itself (not the dance package's music) so the intro replay ends
+		// exactly when the custom intro ends. Falls back to the dance
+		// package's detected intro when the custom track yields no cue.
+		if (customMusic && playing && cfg.detectSongIntro) {
+			if (const auto* track = MusicCatalog::Get().Select(cfg.customMusicFile)) {
+				float intro = track->cue.detected ? track->cue.introEnd : 0.0f;
+				if (intro <= 0.01f) {
+					try {
+						MusicAnalyzer::Get().Analyze(track->path, track->name);
+						const auto cue = MusicAnalyzer::Get().Cue();
+						if (cue.detected) intro = cue.introEnd;
+					} catch (...) {
+					}
+				}
+				if (intro > 0.01f && intro < songDuration - 0.25f) {
+					introEnd = (std::clamp)(intro, 0.0f, (std::max)(0.0f, songDuration - 1.0f));
+					BuildMontagePlan(introEnd);
+					planIndex = 0;
+					spdlog::info("[VictoryEncore] custom track intro: {:.2f}s; replay plan rebuilt", introEnd);
+				}
+			}
+		}
 		TriggerSegment(0);
 		IntroCamera(lead, 0.0f);
 
@@ -1012,6 +1036,46 @@ namespace VE
 		cameraOwned = false;
 	}
 
+	// LDA:R actor management: place the dancer of slot a_index in front of
+	// the player (player position + heading * 150 units), facing the player.
+	// While the troupe is on stage the dancer moves immediately; the relative
+	// offset is stored in the formation either way, so the placement persists
+	// for every later showcase. Works for the lead (slot 1) and every
+	// assigned follower (slots 2..n).
+	void Showcase::PlaceDancer(int a_index)
+	{
+		if (a_index < 0 || a_index >= static_cast<int>(Settings::kMaxDancerSlots)) return;
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player) return;
+		const auto base = player->GetPosition();
+		const float yawDeg = player->GetAngleZ();
+		const float rad = yawDeg * 0.0174532925f;
+		const float sinA = std::sin(rad);
+		const float cosA = std::cos(rad);
+		const float dist = 150.0f;
+		const RE::NiPoint3 point{ base.x + sinA * dist, base.y + cosA * dist, base.z };
+
+		// Store the offset relative to the future lead winner standing where
+		// the player stands now (same convention as AddStagePerformers).
+		const float relX = sinA * dist;
+		const float relY = cosA * dist;
+		DancerOffset off;
+		off.x = relX * sinA + relY * cosA;
+		off.y = relX * cosA - relY * sinA;
+		off.angle = 180.0f; // face the lead
+		SetFormationAt(a_index, off);
+
+		if (a_index < static_cast<int>(stagePerformers.size())) {
+			if (auto* actor = stagePerformers[static_cast<std::size_t>(a_index)].get();
+				actor && !actor->IsDead()) {
+				actor->SetPosition(point, true);
+				actor->SetRotationZ(yawDeg + 180.0f);
+			}
+		}
+		spdlog::info("[VictoryEncore] dancer {} placed at ({:.0f}, {:.0f}, {:.0f}) facing the lead",
+			a_index + 1, point.x, point.y, point.z);
+	}
+
 	void Showcase::ApplyVolumeDelta(int a_step)
 	{
 		auto& cfg = Settings::Mutable();
@@ -1023,88 +1087,28 @@ namespace VE
 		spdlog::info("[VictoryEncore] volume {}%", cfg.musicVolumePct);
 	}
 
-	// LDA:R-style standalone preview: hotkeys work without any menu.
-	// P toggles preview; Left/Right switch dances while previewing.
-	// Gameplay-only: nothing fires before a save is loaded or while a menu
-	// pauses the game (pressing Ins/P at the main menu must do nothing).
-	void Showcase::HandleHotkeyPreview()
+	// Interactive scene keys, active ONLY while a show or preview runs.
+	//   Space        : end the scene (stop music, unlock controls, release camera)
+	//   Numpad +/-   : volume ±5% (hold to repeat every 160 ms)
+	//   W/S/A/D/R/F  : manual camera — handled inside LDACameraController::UpdateManual
+	// Input-conflict policy: the SessionInputGate zeroes the player's movement
+	// vectors for the whole scene, so WASD never moves the player, and these
+	// keys are polled raw (GetAsyncKeyState) without touching the ControlMap,
+	// which is what crashed other input sinks. When no scene runs the keys
+	// are not polled at all — zero impact on normal gameplay.
+	void Showcase::HandleSceneHotkeys(float a_delta)
 	{
-		const auto& cfg = Settings::Get();
-
-		if (cfg.previewHotkey > 0) {
-			const bool down = Platform::IsKeyDown(cfg.previewHotkey);
-			if (down && !previewKeyWasDown) {
-				if (previewMode) {
-					StopPreview();
-				} else if (phase == Phase::kIdle) {
-					int token = cfg.danceToken;
-					if ((token <= 0 || ByTokenTitle(token).empty()) && !songView.empty()) {
-						static std::mt19937 rng{ std::random_device{}() };
-						std::uniform_int_distribution<std::size_t> pick(0, songView.size() - 1);
-						token = songView[pick(rng)].token;
-					}
-					if (token > 0) {
-						PreviewSong(token);
-						const std::string text = ByTokenTitle(token);
-						if (!text.empty()) RE::DebugNotification(text.c_str());
-					}
-				}
-			}
-			previewKeyWasDown = down;
-		}
-
-		if (previewMode && !songView.empty()) {
-			const bool next = cfg.previewNextHotkey > 0 && Platform::IsKeyDown(cfg.previewNextHotkey);
-			const bool prev = cfg.previewPrevHotkey > 0 && Platform::IsKeyDown(cfg.previewPrevHotkey);
-			if ((next && !previewNextWasDown) || (prev && !previewPrevWasDown)) {
-				std::size_t index = 0;
-				for (std::size_t i = 0; i < songView.size(); ++i) {
-					if (songView[i].token == previewToken) { index = i; break; }
-				}
-				const auto step = next ? 1 : songView.size() - 1;
-				const auto target = (index + step) % songView.size();
-				const int token = songView[target].token;
-				if (token != previewToken) {
-					PreviewSong(token);
-					const std::string text = ByTokenTitle(token);
-					if (!text.empty()) RE::DebugNotification(text.c_str());
-				}
-			}
-			previewNextWasDown = next;
-			previewPrevWasDown = prev;
-		} else {
-			previewNextWasDown = false;
-			previewPrevWasDown = false;
-		}
-	}
-
-	void Showcase::HandleHotkeys(float a_delta)
-	{
-		// Gameplay-only gate: before a save is loaded (no player cell) or in
-		// any paused menu, all showcase hotkeys are inert and their edge
-		// trackers reset.
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		const bool inGame = player && player->GetParentCell() &&
-			!RE::UI::GetSingleton()->GameIsPaused();
-		if (!inGame) {
+		const bool sceneActive = phase != Phase::kIdle || previewMode;
+		if (!sceneActive) {
 			spaceWasDown = false;
-			danceStartKeyWasDown = false;
-			previewKeyWasDown = false;
-			previewNextWasDown = false;
-			previewPrevWasDown = false;
+			volPlusWasDown = false;
+			volMinusWasDown = false;
 			return;
 		}
-		HandleHotkeyPreview();
-		if (phase == Phase::kIdle && !previewMode) {
-			spaceWasDown = Platform::IsKeyDown(VK_SPACE);
-			volPlusWasDown = Platform::IsKeyDown(VK_ADD);
-			volMinusWasDown = Platform::IsKeyDown(VK_SUBTRACT);
-			volumeHoldTimer = 0.0f;
-			return;
-		}
+
 		const bool space = Platform::IsKeyDown(VK_SPACE);
 		if (space && !spaceWasDown) {
-			spdlog::info("[VictoryEncore] Space pressed: ending music early");
+			spdlog::info("[VictoryEncore] Space pressed: ending scene");
 			if (previewMode) StopPreview();
 			else StartFadeOut();
 		}
@@ -1325,9 +1329,12 @@ namespace VE
 		if (const int slot = pendingFormationSlot.exchange(-1, std::memory_order_acq_rel); slot >= 0) {
 			LoadFormation(slot);
 		}
+		if (const int place = pendingPlaceDancer.exchange(-1, std::memory_order_acq_rel); place >= 0) {
+			PlaceDancer(place);
+		}
 
 		clock += a_delta;
-		HandleHotkeys(a_delta);
+		HandleSceneHotkeys(a_delta);
 
 		// Liveness heartbeat: one line every 2 s while a show/preview runs.
 		// If these stop appearing, the main-thread tick path died.

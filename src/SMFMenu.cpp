@@ -254,6 +254,16 @@ namespace VE
 					g_api.endCombo();
 				}
 
+				// LDA-R actor management: place the selected dancer in front of
+				// the player (player position + heading * 150 units), facing the
+				// lead. On-stage dancers move immediately; the offset is also
+				// stored in the formation for every later showcase. Works per
+				// follower too — pick dancer 2..n in the list above.
+				const std::string placeLabel = std::string(T(Str::PlacePosition)) + "##ve_place";
+				if (g_api.button(placeLabel.c_str(), Vec2{ -1.0f, 0.0f })) {
+					Showcase::Get().RequestPlaceDancer(g_dancerIndex);
+				}
+
 				DancerOffset off = Showcase::Get().FormationAt(g_dancerIndex);
 				if (g_api.sliderFloat(T(Str::OffsetY), &off.y, -600.0f, 600.0f, "%.0f", 0)) {
 					Showcase::Get().SetFormationAt(g_dancerIndex, off);

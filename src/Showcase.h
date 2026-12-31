@@ -43,6 +43,9 @@ namespace VE
 		// map, actor positions, or AI state.
 		void RequestDismiss() { pendingDismiss.store(true, std::memory_order_release); }
 		void RequestLoadFormation(int a_slot) { pendingFormationSlot.store(a_slot, std::memory_order_release); }
+		// LDA-R actor management: place dancer slot a_index in front of the
+		// player, executed on the next main-thread frame.
+		void RequestPlaceDancer(int a_index) { pendingPlaceDancer.store(a_index, std::memory_order_release); }
 		[[nodiscard]] bool IsPreviewing() const noexcept { return previewMode; }
 		[[nodiscard]] int PreviewToken() const noexcept { return previewToken; }
 		[[nodiscard]] const std::vector<LDASong>& Songs() const noexcept;
@@ -137,6 +140,7 @@ namespace VE
 		std::atomic<int>                     pendingPreviewRequest{ 0 };
 		std::atomic<bool>                    pendingDismiss{ false };
 		std::atomic<int>                     pendingFormationSlot{ -1 };
+		std::atomic<int>                     pendingPlaceDancer{ -1 };
 		int                                  lastDanceToken{ 0 };
 		DanceMode                            danceMode{ DanceMode::kNone };
 		std::vector<LDASong>                 songView{};
@@ -158,12 +162,12 @@ namespace VE
 
 		RE::BGSKeyword*                      humanoidKeyword{ nullptr };
 
-		bool                                 spaceWasDown{ false };
 		bool                                 controlsLocked{ false };
-		bool                                 danceStartKeyWasDown{ false };
-		bool                                 previewKeyWasDown{ false };
-		bool                                 previewNextWasDown{ false };
-		bool                                 previewPrevWasDown{ false };
+
+		// Interactive scene keys (active only while a show/preview runs):
+		// Space ends the scene, numpad +/- sets volume, camera keys are read
+		// by LDACameraController::UpdateManual.
+		bool                                 spaceWasDown{ false };
 		bool                                 volPlusWasDown{ false };
 		bool                                 volMinusWasDown{ false };
 		float                                volumeHoldTimer{ 0.0f };
@@ -192,9 +196,9 @@ namespace VE
 		void ApplyStageOptions();
 		void StartFadeOut();
 		void Abort();
-		void HandleHotkeys(float a_delta);
 		RE::Actor* DanceCameraTarget();
-		void HandleHotkeyPreview();
+		void PlaceDancer(int a_index);
+		void HandleSceneHotkeys(float a_delta);
 		void ApplyVolumeDelta(int a_step);
 		void BeginDanceStage();
 		void ClearDance();

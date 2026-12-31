@@ -29,6 +29,7 @@ namespace VE
 			SaveFormation,
 			LoadFormation,
 			Position,
+			PlacePosition,
 			Dancer,
 			OffsetY,
 			OffsetX,

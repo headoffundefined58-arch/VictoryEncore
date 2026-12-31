@@ -44,6 +44,7 @@ namespace
 		"Save formation",
 		"Load formation",
 		"Position",
+		"Set Position (player front)",
 		"Dancer",
 		"Dancer Position Y",
 		"Dancer Position X",

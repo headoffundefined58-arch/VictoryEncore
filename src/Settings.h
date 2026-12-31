@@ -41,9 +41,8 @@ namespace VE
 		// Standalone preview hotkeys (INI, LDA:R-style; Windows VK codes,
 		// 0 = disabled). Insert toggles preview; Left/Right switch dances
 		// while previewing.
-		int                      previewHotkey{ 0x50 };      // P: toggle dance preview (gameplay-only)
-		int                      previewNextHotkey{ 0x27 };  // Right arrow
-		int                      previewPrevHotkey{ 0x25 };  // Left arrow
+		// All keyboard shortcuts removed: the showcase is event-driven only
+		// (victory triggers), dance selection and preview live in the SKSE menu.
 
 		// Troupe / stage settings (SMF menu).
 		int                                         maxDancers{ 5 };

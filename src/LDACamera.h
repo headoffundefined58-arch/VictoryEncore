@@ -38,6 +38,14 @@ namespace VE
 		void ApplyPose(const RE::NiPoint3& a_worldPos,
 			const RE::NiPoint3& a_forward, float a_fov);
 
+		// --- Manual camera override (interactive scene) ---
+		// W/S forward+back, A/D strafe, R/F lift. Any of these interrupts the
+		// automatic camera; 3 s without input smoothly returns to the
+		// automatic pose (exponential decay of the accumulated offset).
+		void UpdateManual(float a_delta);
+		[[nodiscard]] const RE::NiPoint3& ManualOffset() const noexcept { return manualOffset; }
+		[[nodiscard]] bool IsManual() const noexcept { return manual; }
+
 	private:
 		LDACameraController() = default;
 		LDACameraController(const LDACameraController&) = delete;
@@ -51,7 +59,11 @@ namespace VE
 		float         smoothYaw{ 0.0f };
 		bool          smoothInit{ false };
 		RE::NiPoint3  lastForward{ 1.0f, 0.0f, 0.0f };
+		RE::NiPoint3  manualOffset{};  // accumulated manual camera displacement
+		float         idleTimer{ 0.0f };
 		bool          active{ false };
+		bool          manual{ false };
+		bool          returning{ false };
 
 		void Restore();
 	};

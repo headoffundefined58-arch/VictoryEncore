@@ -201,11 +201,8 @@ namespace VE
 		s.useCustomMusic = GetBool(map, "busecustommusic", false);
 		s.customMusicFile = GetStr(map, "custommusicfile", "");
 		s.detectSongIntro = GetBool(map, "bdetectsongintro", true);
-		// Preview toggle hotkey; dance starting is event-driven only
-		// (an Ins-start hotkey fired at the main menu and played music).
-		s.previewHotkey = GetInt(map, "previewtogglehotkey", 0x50);
-		s.previewNextHotkey = GetInt(map, "previewnexthotkey", 0x27);
-		s.previewPrevHotkey = GetInt(map, "previewprevhotkey", 0x25);
+		// Keyboard shortcuts removed entirely (see Settings.h). Old ini keys
+		// are ignored and no longer written back.
 		s.enemySearchRadius = GetFloat(map, "enemysearchradius", 12000.0f);
 		s.minKills = GetInt(map, "minkills", 1);
 		s.killSegmentDuration = GetFloat(map, "killsegmentduration", 2.2f);
@@ -257,9 +254,6 @@ namespace VE
 			{ "busecustommusic", s.useCustomMusic ? "1" : "0" },
 			{ "custommusicfile", s.customMusicFile },
 			{ "bdetectsongintro", s.detectSongIntro ? "1" : "0" },
-			{ "previewtogglehotkey", std::to_string(s.previewHotkey) },
-			{ "previewnexthotkey", std::to_string(s.previewNextHotkey) },
-			{ "previewprevhotkey", std::to_string(s.previewPrevHotkey) },
 			{ "maxdancers", std::to_string(s.maxDancers) },
 			{ "bunequipweapons", s.unequipWeapons ? "1" : "0" },
 			{ "bunequipshield", s.unequipShield ? "1" : "0" },
