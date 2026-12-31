@@ -44,6 +44,9 @@ namespace VE
 			CurrentSong,
 			None,
 			MenuTitle,
+			RandomDanceVictory,
+			UseCustomMusic,
+			CustomMusicTrack,
 			Count
 		};
 

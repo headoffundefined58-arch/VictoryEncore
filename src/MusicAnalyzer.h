@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -66,10 +67,11 @@ namespace VE
 			const std::vector<float>& a_side, float a_sampleRate,
 			const std::string& a_name = {}, const std::string& a_edid = {});
 
-		void SetCue(const MusicCue& a_cue) { cue = a_cue; }
-		[[nodiscard]] const MusicCue& Cue() const noexcept { return cue; }
+		void SetCue(const MusicCue& a_cue);
+		[[nodiscard]] MusicCue Cue() const;
 
 	private:
+		mutable std::mutex cueLock{};
 		MusicCue cue{};
 	};
 }

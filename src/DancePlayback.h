@@ -6,16 +6,18 @@
 namespace RE
 {
 	class Actor;
-	class TESFaction;
-	class TESGlobal;
+	class TESObjectREFR;
 }
 
 namespace VE
 {
-	// Drives LDA:R (Dance Studio) dances through Open Animation Replacer,
-	// replicating the upstream session bootstrap exactly:
-	//   1. DanceStudioSelectedSong (GLOB 0x800 of DanceStudioData.esl) = song token
-	//   2. every dancer joins the DanceStudioParticipants faction (FACT 0x802)
+	// Drives LDA:R (Dance Studio) dances through Open Animation Replacer.
+	// The dance trigger conditions are owned by VictoryEncore: the plugin
+	// registers the "VEDanceToken" custom OAR condition at kPostLoad and the
+	// Dance Studio package configs reference it. No DanceStudioData.esl or
+	// DanceStudio.dll involved:
+	//   1. the active song token is published here (atomic snapshot)
+	//   2. every dancer is registered in the participant snapshot
 	//   3. per dancer: ClearConditionStateData + "IdleForceDefaultState"
 	// The DS_* OAR submods then replace the vanilla mt_idle standing idle with
 	// the full authored choreography while the conditions hold.
@@ -26,8 +28,8 @@ namespace VE
 	public:
 		static DancePlayback& Get();
 
-		void ResolveForms();
-		[[nodiscard]] bool Available() const noexcept { return songGlobal && faction; }
+		// True when Open Animation Replacer (the dance playback engine) runs.
+		[[nodiscard]] static bool Available();
 
 		void Start(const std::vector<RE::NiPointer<RE::Actor>>& a_performers, int a_token);
 		void Update(float a_delta);
@@ -40,8 +42,6 @@ namespace VE
 		void KickIdle(RE::Actor* a_actor);
 		void SetToken(int a_token);
 
-		RE::TESGlobal*                        songGlobal{ nullptr };
-		RE::TESFaction*                       faction{ nullptr };
 		std::vector<RE::NiPointer<RE::Actor>> performers{};
 		int                                   token{ 0 };
 		bool                                  active{ false };
@@ -50,4 +50,12 @@ namespace VE
 		float                                 retryTimer{ 0.0f };
 		int                                   retriesLeft{ 0 };
 	};
+
+	// Thread-safe snapshot consumed by the VEDanceToken OAR condition, which
+	// is evaluated on havok threads while the main thread mutates the show.
+	namespace DanceTrigger
+	{
+		void Publish(int a_token, const std::vector<RE::NiPointer<RE::Actor>>& a_performers);
+		[[nodiscard]] bool Matches(const RE::TESObjectREFR* a_refr, float a_token);
+	}
 }

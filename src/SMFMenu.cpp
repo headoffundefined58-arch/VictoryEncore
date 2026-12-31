@@ -3,6 +3,7 @@
 #include "SMFMenu.h"
 
 #include "I18n.h"
+#include "MusicCatalog.h"
 #include "Settings.h"
 #include "Showcase.h"
 
@@ -335,6 +336,30 @@ namespace VE
 					if (g_api.checkbox(T(Str::PlayerVictory), &cfg.playerVictory)) MarkDirty();
 					if (g_api.checkbox(T(Str::FollowerVictory), &cfg.followerVictory)) MarkDirty();
 					if (g_api.checkbox(T(Str::NpcVictory), &cfg.npcVictory)) MarkDirty();
+					if (g_api.checkbox(T(Str::RandomDanceVictory), &cfg.randomDanceOnVictory)) MarkDirty();
+					if (g_api.checkbox(T(Str::UseCustomMusic), &cfg.useCustomMusic)) MarkDirty();
+					if (cfg.useCustomMusic) {
+						// Pick from Data\Sound\SFX\VictoryEncore; empty = random.
+						const auto& tracks = MusicCatalog::Get().Tracks();
+						const std::string current = cfg.customMusicFile.empty()
+							? std::string(T(Str::None))
+							: cfg.customMusicFile;
+						if (g_api.beginCombo(T(Str::CustomMusicTrack), current.c_str(), 0)) {
+							if (g_api.selectable(T(Str::None), cfg.customMusicFile.empty(), 0, Vec2{ 0.0f, 0.0f })) {
+								cfg.customMusicFile.clear();
+								MarkDirty();
+							}
+							for (const auto& t : tracks) {
+								const bool sel = cfg.customMusicFile == t.name;
+								const std::string id = t.name + "##ve_music_" + std::to_string(static_cast<int>(&t - tracks.data()));
+								if (g_api.selectable(id.c_str(), sel, 0, Vec2{ 0.0f, 0.0f })) {
+									cfg.customMusicFile = t.name;
+									MarkDirty();
+								}
+							}
+							g_api.endCombo();
+						}
+					}
 					if (g_api.checkbox(T(Str::AddPartners), &cfg.addPartners)) MarkDirty();
 					if (cfg.addPartners) {
 						const auto followers = Showcase::Get().GetFollowerNames();

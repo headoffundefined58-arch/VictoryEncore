@@ -5,17 +5,18 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <mutex>
+#include <unordered_set>
 
 namespace
 {
-	constexpr const char* kDanceStudioPlugin = "DanceStudioData.esl";
-	constexpr RE::FormID  kLdaSelectedSong = 0x800;     // GLOB DanceStudioSelectedSong
-	constexpr RE::FormID  kLdaParticipants = 0x802;     // FACT DanceStudioParticipants
-	constexpr const char* kDanceTokenGlobal = "DanceStudioSelectedSong";
-	constexpr const char* kParticipantsFaction = "DanceStudioParticipants";
 	constexpr const char* kDanceResetEvent = "IdleForceDefaultState";
 	constexpr float       kRetryInterval = 1.0f;        // upstream: retryIdle after 1s without clips
 	constexpr int         kMaxRetries = 3;
+
+	std::mutex g_triggerLock{};
+	std::unordered_set<const void*> g_triggerPerformers{};
+	std::uint32_t g_triggerToken{ 0 };
 }
 
 namespace VE
@@ -26,32 +27,14 @@ namespace VE
 		return instance;
 	}
 
-	void DancePlayback::ResolveForms()
+	bool DancePlayback::Available()
 	{
-		auto* dh = RE::TESDataHandler::GetSingleton();
-		songGlobal = dh
-			? dh->LookupForm<RE::TESGlobal>(kLdaSelectedSong, kDanceStudioPlugin)
-			: nullptr;
-		faction = dh
-			? dh->LookupForm<RE::TESFaction>(kLdaParticipants, kDanceStudioPlugin)
-			: nullptr;
-		if (!songGlobal) {
-			songGlobal = RE::TESForm::LookupByEditorID<RE::TESGlobal>(kDanceTokenGlobal);
-		}
-		if (!faction) {
-			faction = RE::TESForm::LookupByEditorID<RE::TESFaction>(kParticipantsFaction);
-		}
-		spdlog::info("[VictoryEncore] dance session bridge: tokenGlobal={} participantsFaction={}",
-			songGlobal != nullptr, faction != nullptr);
+		return ::GetModuleHandleW(L"OpenAnimationReplacer.dll") != nullptr;
 	}
 
 	void DancePlayback::SetToken(int a_token)
 	{
-		if (songGlobal) {
-			songGlobal->value = static_cast<float>(a_token);
-			spdlog::info("[VictoryEncore] dance token set: {} -> value={:.1f}",
-				kDanceTokenGlobal, songGlobal->value);
-		}
+		token = a_token;
 	}
 
 	void DancePlayback::KickIdle(RE::Actor* a_actor)
@@ -69,7 +52,7 @@ namespace VE
 	{
 		Stop();
 		if (!Available()) {
-			spdlog::warn("[VictoryEncore] cannot start dance: DanceStudioData.esl forms missing");
+			spdlog::warn("[VictoryEncore] cannot start dance: Open Animation Replacer not loaded");
 			return;
 		}
 		if (a_token <= 0) {
@@ -88,17 +71,12 @@ namespace VE
 			}
 		}
 		SetToken(token);
+		// Publish the trigger snapshot first: the VEDanceToken OAR condition
+		// reads it while evaluating the dancers' idle.
+		DanceTrigger::Publish(token, performers);
 		for (auto& handle : performers) {
 			auto* actor = handle.get();
 			if (!actor || actor->IsDead()) continue;
-			// DS_* conditions are IsInFaction(DanceStudioParticipants) &&
-			// DanceStudioSelectedSong == token; both must hold before the idle
-			// replacement fires.
-			if (faction && !actor->IsInFaction(faction)) {
-				actor->AddToFaction(faction, 1);
-				spdlog::info("[VictoryEncore] added '{}' to {} faction: now member={}",
-					actor->GetName(), kParticipantsFaction, actor->IsInFaction(faction));
-			}
 			KickIdle(actor);
 		}
 		spdlog::info("[VictoryEncore] OAR DANCE START: token={} performers={} retries armed", token, performers.size());
@@ -122,7 +100,7 @@ namespace VE
 			}
 			if (retriesLeft <= 0) {
 				spdlog::warn("[VictoryEncore] OAR dance never generated (token={}); "
-				             "check Open Animation Replacer and DanceStudioData.esl", token);
+				             "check Open Animation Replacer and the Dance Studio packages", token);
 				return;
 			}
 			--retriesLeft;
@@ -145,9 +123,7 @@ namespace VE
 			KickIdle(actor);
 			++resetCount;
 		}
-		// CLib v3.6.0 has no RemoveFromFaction; leaving dancers in the data-only
-		// faction is safe because every DS_* condition also requires
-		// DanceStudioSelectedSong == token, which is now 0.
+		DanceTrigger::Publish(0, {});
 		spdlog::info("[VictoryEncore] OAR DANCE STOP: token={} actorsReset={}", token, resetCount);
 		active = false;
 		sawClips = false;
@@ -156,5 +132,28 @@ namespace VE
 		retryTimer = 0.0f;
 		retriesLeft = 0;
 		performers.clear();
+	}
+
+	namespace DanceTrigger
+	{
+		void Publish(int a_token, const std::vector<RE::NiPointer<RE::Actor>>& a_performers)
+		{
+			std::scoped_lock lock(g_triggerLock);
+			g_triggerPerformers.clear();
+			for (const auto& handle : a_performers) {
+				if (handle.get()) {
+					g_triggerPerformers.insert(static_cast<const void*>(handle.get()));
+				}
+			}
+			g_triggerToken = a_token > 0 ? static_cast<std::uint32_t>(a_token) : 0u;
+		}
+
+		bool Matches(const RE::TESObjectREFR* a_refr, float a_token)
+		{
+			if (a_refr == nullptr || a_token <= 0.0f) return false;
+			const auto want = static_cast<std::uint32_t>(a_token);
+			std::scoped_lock lock(g_triggerLock);
+			return g_triggerToken == want && g_triggerPerformers.count(static_cast<const void*>(a_refr)) > 0;
+		}
 	}
 }

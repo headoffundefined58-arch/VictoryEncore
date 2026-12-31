@@ -116,6 +116,11 @@ namespace VE
 		RE::NiPointer<RE::Actor>             lastFollowerKiller{};
 		RE::NiPointer<RE::Actor>             lastPartyKiller{};
 		RE::NiPointer<RE::Actor>             lastAllyCombatant{};
+		// Everyone who fought on the party side during the armed encounter;
+		// all of them are winners when the encounter clears.
+		bool                                 playerEngaged{ false };
+		std::unordered_set<RE::Actor*>       engagedFollowers{};
+		std::unordered_set<RE::Actor*>       engagedAllies{};
 
 		bool                                 npcMode{ false };
 		RE::NiPointer<RE::Actor>             winner{};
@@ -177,6 +182,7 @@ namespace VE
 		void TrackDeaths(RE::Actor* a_actor);
 		void BuildMontagePlan(float a_introLength);
 		void StartShowcase(RE::Actor* a_winner, bool a_npcMode);
+		void StartShowcaseGroup(const std::vector<RE::Actor*>& a_winners, bool a_npcMode);
 		void AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors);
 		void ClearStagePerformers();
 		void ApplyStageOptions();

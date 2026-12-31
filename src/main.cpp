@@ -4,6 +4,7 @@
 #include "SMFMenu.h"
 #include "Settings.h"
 #include "Showcase.h"
+#include "VEDanceTokenCondition.h"
 
 #include <spdlog/sinks/basic_file_sink.h>
 
@@ -31,6 +32,11 @@ namespace
 			return;
 		}
 		switch (a_msg->type) {
+		case SKSE::MessagingInterface::kPostLoad:
+			// Open Animation Replacer builds its condition factory map right
+			// after PostLoad - this is the last chance to register ours.
+			VE::RegisterOARDanceCondition();
+			break;
 		case SKSE::MessagingInterface::kDataLoaded:
 			VE::Showcase::Get().Initialize();
 			VE::Hooks::Install();

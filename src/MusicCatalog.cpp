@@ -88,13 +88,10 @@ namespace VE
 		return instance;
 	}
 
-	void MusicCatalog::Refresh(const Settings& a_cfg)
+	void MusicCatalog::Refresh(const Settings& /*a_cfg*/)
 	{
 		tracks.clear();
-		const std::filesystem::path dir =
-			std::filesystem::path(a_cfg.musicFile).parent_path().empty()
-				? std::filesystem::path("Data\\Sound\\SFX\\VictoryEncore")
-				: std::filesystem::path(a_cfg.musicFile).parent_path();
+		const std::filesystem::path dir = std::filesystem::path("Data\\Sound\\SFX\\VictoryEncore");
 
 		std::error_code ec;
 		if (!std::filesystem::is_directory(dir, ec)) {
@@ -127,13 +124,12 @@ namespace VE
 			t.edid = ResolveEDID(name, edids);
 			MusicAnalyzer::Get().Analyze(t.path, t.edid);
 			t.cue = MusicAnalyzer::Get().Cue();
-			// Only tracks with a matching SNDR in VictoryEncore.esl and a real
-			// audio-derived transition are eligible for playback.
-			t.playable = !t.edid.empty() && t.cue.detected;
-			if (!t.edid.empty() && !t.cue.detected) {
+			// Custom music is played back directly through our own waveOut
+			// device, so an SNDR form in VictoryEncore.esl is optional; only
+			// the audio-derived structure analysis decides playability.
+			t.playable = t.cue.detected;
+			if (!t.cue.detected) {
 				spdlog::warn("[VictoryEncore] cannot analyze '{}'; skipping", name);
-			} else if (t.edid.empty()) {
-				spdlog::warn("[VictoryEncore] no SNDR for '{}'; add it to VictoryEncore.esl", name);
 			}
 			tracks.push_back(std::move(t));
 		}

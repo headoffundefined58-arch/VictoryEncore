@@ -25,6 +25,8 @@ set(SOURCES
     src/Platform.cpp
     src/Settings.cpp
     src/DancePlayback.cpp
+    src/VEDanceTokenCondition.cpp
+    src/OARConditionTypes.cpp
     src/GoroshiCatalog.cpp
     src/GoroshiAudio.cpp
     src/LDACatalog.cpp
@@ -34,6 +36,7 @@ set(SOURCES
     src/LDAAnimationClock.cpp
     src/SessionInputGate.cpp
     src/MusicAnalyzer.cpp
+    src/MusicCatalog.cpp
     src/I18n.cpp
     src/SMFMenu.cpp
     src/Showcase.cpp

@@ -27,6 +27,16 @@ namespace VE
 		std::string              menuLanguage{};
 		int                      musicVolumePct{ 85 }; // 0..100, step 5 via numpad +/- (hidden from menu)
 		int                      danceToken{ 0 };      // 0 = random LDA:R song
+		// Victory encore defaults: a random dance starts on victory. Both
+		// can be turned off in the settings page.
+		bool                     randomDanceOnVictory{ true };
+		// Play a user-provided WAV from Data\Sound\SFX\VictoryEncore instead
+		// of the dance package's own music.wav.
+		bool                     useCustomMusic{ false };
+		std::string              customMusicFile{};    // filename inside the music folder; empty = random
+		// Detect each song's intro length from the audio and match the intro
+		// replay to it; fall back to introReplaySeconds when not detected.
+		bool                     detectSongIntro{ true };
 
 		// Troupe / stage settings (SMF menu).
 		int                                         maxDancers{ 5 };

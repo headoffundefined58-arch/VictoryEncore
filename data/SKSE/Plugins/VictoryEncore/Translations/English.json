@@ -33,5 +33,8 @@
   "Formation": "Formation",
   "Current Music": "Current Music",
   "None": "None",
-  "VictoryEncore": "VictoryEncore"
+  "VictoryEncore": "VictoryEncore",
+  "Trigger Random Dance On Victory": "Trigger Random Dance On Victory",
+  "Use Custom Music": "Use Custom Music",
+  "Custom Music Track": "Custom Music Track"
 }

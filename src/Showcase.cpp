@@ -11,6 +11,7 @@
 #include "ReplayPlanner.h"
 #include "SessionInputGate.h"
 #include "SMFMenu.h"
+#include "MusicCatalog.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -224,7 +225,6 @@ namespace VE
 	void Showcase::ResolveForms()
 	{
 		humanoidKeyword = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("ActorTypeHumanoid");
-		DancePlayback::Get().ResolveForms();
 		LDAAnimationClock::Get().SetOAR(LDAAnimationClock::Get().OARApi());
 		LDAAnimationClock::Get().Install();
 		if (!sink) {
@@ -253,7 +253,9 @@ namespace VE
 			             "and session logic will fight ours - disable the LDA:R plugin if dance "
 			             "or camera behaves oddly");
 		}
+		MusicCatalog::Get().Refresh(Settings::Get());
 		BuildSongView();
+		LDACatalog::Get().WarmIntroCache();
 	}
 
 	void Showcase::BuildSongView()
@@ -403,6 +405,7 @@ namespace VE
 		combatEndTimer = 0.0f;
 		if (a_killer->IsPlayerTeammate()) {
 			lastFollowerKiller = RE::NiPointer<RE::Actor>{ a_killer };
+			engagedFollowers.insert(a_killer);
 		}
 		spdlog::debug("[VictoryEncore] party kill #{} by '{}'", killCount, a_killer->GetName());
 	}
@@ -495,6 +498,9 @@ namespace VE
 		roster.clear();
 		killCount = 0;
 		lastVictim.reset();
+		playerEngaged = false;
+		engagedFollowers.clear();
+		engagedAllies.clear();
 		const auto followers = CollectFollowers();
 		auto* processLists = RE::ProcessLists::GetSingleton();
 		if (processLists) {
@@ -571,10 +577,26 @@ namespace VE
 
 	void Showcase::StartShowcase(RE::Actor* a_winner, bool a_npcMode)
 	{
-		const auto& cfg = Settings::Get();
 		if (!a_winner || a_winner->IsDead()) return;
+		StartShowcaseGroup({ a_winner }, a_npcMode);
+	}
+
+	void Showcase::StartShowcaseGroup(const std::vector<RE::Actor*>& a_winners, bool a_npcMode)
+	{
+		const auto& cfg = Settings::Get();
+		RE::Actor* lead = nullptr;
+		for (auto* w : a_winners) {
+			if (w && !w->IsDead()) {
+				lead = w;
+				break;
+			}
+		}
+		if (!lead) return;
 		const LDASong* song = nullptr;
 		currentGoroshi = nullptr;
+		// Custom music replaces the dance package's music.wav (LDA:R route only;
+		// the classic FNIS route has no clip/audio clock binding).
+		const bool customMusic = cfg.useCustomMusic && danceMode == DanceMode::kLdaR;
 		if (danceMode == DanceMode::kLdaR) {
 			const auto& catalog = LDACatalog::Get();
 			song = cfg.danceToken > 0
@@ -585,7 +607,6 @@ namespace VE
 					cfg.ldaRoot);
 				return;
 			}
-			if (!LDAAudio::Get().Load(catalog.MusicPath(*song))) return;
 			currentCameraTrack = catalog.LoadCamera(*song);
 			currentFacialTrack = catalog.LoadFacial(*song);
 		} else if (danceMode == DanceMode::kGoroshi) {
@@ -597,7 +618,6 @@ namespace VE
 				spdlog::error("[VictoryEncore] no classic Lets Dance Again songs found; skipping showcase");
 				return;
 			}
-			if (!GoroshiAudio::Get().Load(*currentGoroshi)) return;
 			auto it = std::find_if(songView.begin(), songView.end(),
 				[&](const LDASong& v) { return v.token == currentGoroshi->token; });
 			if (it == songView.end()) return;
@@ -609,8 +629,15 @@ namespace VE
 			              "is installed; skipping showcase");
 			return;
 		}
-		const float intro = (std::clamp)(cfg.introReplaySeconds, 0.0f,
+		// Intro replay length: per-song audio-detected intro when enabled,
+		// otherwise the configured fixed duration - never longer than the song
+		// minus one second, so the replay cannot eat into the dance.
+		float intro = (std::clamp)(cfg.introReplaySeconds, 0.0f,
 			(std::max)(0.0f, song->duration - 1.0f));
+		if (cfg.detectSongIntro && danceMode == DanceMode::kLdaR) {
+			intro = (std::clamp)(LDACatalog::Get().IntroSeconds(*song, intro), 0.0f,
+				(std::max)(0.0f, song->duration - 1.0f));
+		}
 		introEnd = intro;
 		songDuration = song->duration;
 		currentSong = song;
@@ -618,7 +645,7 @@ namespace VE
 
 		StopPreview();
 		RestoreCamera();
-		winner = RE::NiPointer<RE::Actor>{ a_winner };
+		winner = RE::NiPointer<RE::Actor>{ lead };
 		npcMode = a_npcMode;
 		BuildMontagePlan(introEnd);
 		planIndex = 0;
@@ -627,10 +654,13 @@ namespace VE
 		phase = Phase::kMontage;
 		phaseTime = 0.0f;
 
-		// LDA:R package: music.wav + dance + camera + facial all belong to the
-		// same song and are played back from the same audio clock.
+		// Every winner dances; dance partners from the party join behind them.
 		std::vector<RE::NiPointer<RE::Actor>> performers;
-		performers.push_back(RE::NiPointer<RE::Actor>{ a_winner });
+		for (auto* w : a_winners) {
+			if (w && !w->IsDead()) {
+				performers.push_back(RE::NiPointer<RE::Actor>{ w });
+			}
+		}
 		if (!npcMode && cfg.addPartners && !cfg.dancePartners.empty()) {
 			for (const auto& handle : CollectFollowers()) {
 				auto* f = handle.get();
@@ -649,23 +679,36 @@ namespace VE
 		// LDA:R session policy where camera ownership implies input gating.
 		LockControls();
 
-		const bool playing = danceMode == DanceMode::kGoroshi
-			? GoroshiAudio::Get().Play(cfg.VolumeRatio())
-			: LDAAudio::Get().Play(cfg.VolumeRatio());
+		bool playing = false;
+		if (customMusic) {
+			const auto* track = MusicCatalog::Get().Select(cfg.customMusicFile);
+			playing = track && LDAAudio::Get().Load(track->path) &&
+				LDAAudio::Get().Play(cfg.VolumeRatio());
+			if (!playing) {
+				spdlog::warn("[VictoryEncore] custom music '{}' unavailable; falling back to the "
+				             "dance package's own music", cfg.customMusicFile);
+			}
+		}
+		if (!playing) {
+			playing = danceMode == DanceMode::kGoroshi
+				? GoroshiAudio::Get().Load(*currentGoroshi) && GoroshiAudio::Get().Play(cfg.VolumeRatio())
+				: LDAAudio::Get().Load(LDACatalog::Get().MusicPath(*song)) &&
+				  LDAAudio::Get().Play(cfg.VolumeRatio());
+		}
 		if (!playing) {
 			Abort();
 			return;
 		}
 		TriggerSegment(0);
-		IntroCamera(a_winner, 0.0f);
+		IntroCamera(lead, 0.0f);
 
-		spdlog::info("[VictoryEncore] SHOWCASE START: winner='{}' npcMode={} kills={} "
+		spdlog::info("[VictoryEncore] SHOWCASE START: winners={} lead='{}' npcMode={} kills={} "
 		             "song='{}' token={} mode={} intro={:.2f}s duration={:.2f}s segments={} dancers={} "
-		             "camera={} facial={}",
-			a_winner->GetName(), npcMode, killCount, song->title, song->token,
+		             "camera={} facial={} customMusic={}",
+			a_winners.size(), lead->GetName(), npcMode, killCount, song->title, song->token,
 			danceMode == DanceMode::kLdaR ? "LDA:R" : "FNIS",
 			introEnd, songDuration, plan.size(), stagePerformers.size(),
-			currentCameraTrack.Valid(), currentFacialTrack.Valid());
+			currentCameraTrack.Valid(), currentFacialTrack.Valid(), customMusic);
 	}
 
 	void Showcase::StartNPCShowcase(RE::Actor* a_killer)
@@ -1237,6 +1280,7 @@ namespace VE
 				if (target != player && !target->IsPlayerTeammate() &&
 					!target->IsHostileToActor(player) && !target->IsDead()) {
 					lastAllyCombatant = RE::NiPointer<RE::Actor>{ target };
+					engagedAllies.insert(target);
 					if (sink) target->AddAnimationGraphEventSink(sink);
 					npcPartyInCombat = true;
 				}
@@ -1255,6 +1299,14 @@ namespace VE
 				victoryArmed = true;
 			}
 			combatEndTimer = 0.0f;
+			// Remember everyone currently fighting on the party's side; all
+			// of them are winners once the encounter clears.
+			if (playerInCombat) playerEngaged = true;
+			for (const auto& handle : followers) {
+				if (auto* f = handle.get(); f && f->IsInCombat() && f->IsPlayerTeammate()) {
+					engagedFollowers.insert(f);
+				}
+			}
 		} else if (victoryArmed) {
 			TrackDeaths(player);
 			combatEndTimer += a_delta;
@@ -1274,28 +1326,54 @@ namespace VE
 			const bool won = killCount >= cfg.minKills ||
 				(clock - lastPartyKillTime) <= 2.0f;
 			if (cleared && won && combatEndTimer >= cfg.victoryDelay) {
-				RE::Actor* winnerActor = nullptr;
-				if (cfg.playerVictory && !player->IsDead() &&
-					(playerInCombat || !lastPartyKiller.get() ||
-					 lastPartyKiller.get() == player)) {
-					winnerActor = player;
-				} else if (cfg.followerVictory && lastFollowerKiller.get() &&
-					!lastFollowerKiller.get()->IsDead()) {
-					winnerActor = lastFollowerKiller.get();
-				} else if (cfg.npcVictory && lastAllyCombatant.get() &&
-					!lastAllyCombatant.get()->IsDead()) {
-					winnerActor = lastAllyCombatant.get();
-				} else if (cfg.playerVictory && !player->IsDead()) {
-					winnerActor = player;
+				victoryArmed = false;
+				roster.clear();
+				const auto clearEngagement = [&]() {
+					playerEngaged = false;
+					engagedFollowers.clear();
+					engagedAllies.clear();
+				};
+				// The random-dance encore itself is optional (settings page).
+				if (!cfg.randomDanceOnVictory) {
+					clearEngagement();
+					return;
 				}
-				if (winnerActor) {
-					StartShowcase(winnerActor, winnerActor != player);
-					victoryArmed = false;
-					roster.clear();
+				// Every winner joins the encore: the player, party followers
+				// and allied NPCs that fought the encounter, deduplicated and
+				// capped by the dancer limit.
+				std::vector<RE::Actor*> winners;
+				std::unordered_set<RE::Actor*> seen;
+				const auto consider = [&](RE::Actor* a_actor) {
+					if (a_actor && !a_actor->IsDead() && !a_actor->IsDisabled() &&
+						seen.insert(a_actor).second) {
+						winners.push_back(a_actor);
+					}
+				};
+				if (cfg.playerVictory && playerEngaged) consider(player);
+				if (cfg.followerVictory) {
+					for (auto* f : engagedFollowers) consider(f);
+				}
+				if (cfg.npcVictory) {
+					for (auto* a : engagedAllies) {
+						if (a != player && !a->IsPlayerTeammate() && IsHumanoid(a)) consider(a);
+					}
+				}
+				if (winners.empty() && cfg.playerVictory && !player->IsDead()) {
+					consider(player);
+				}
+				while (winners.size() > static_cast<std::size_t>(cfg.maxDancers)) {
+					winners.pop_back();
+				}
+				clearEngagement();
+				if (!winners.empty()) {
+					StartShowcaseGroup(winners, winners.front() != player);
 				}
 			} else if (combatEndTimer > 15.0f) {
 				victoryArmed = false;
 				roster.clear();
+				playerEngaged = false;
+				engagedFollowers.clear();
+				engagedAllies.clear();
 			}
 		}
 	}

@@ -15,12 +15,17 @@ namespace spdlog
 
 #include "LDACatalog.h"
 
+#include "MusicAnalyzer.h"
+
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <random>
 #include <string>
+#include <thread>
 
 #include <nlohmann/json.hpp>
 
@@ -349,5 +354,54 @@ namespace VE
 				target[idx] = (std::max)(target[idx], v);
 			}
 		}
+	}
+}
+
+namespace VE
+{
+	float LDACatalog::IntroSeconds(const LDASong& a_song, float a_fallback)
+	{
+		{
+			std::scoped_lock lock(introMutex);
+			if (const auto it = introCache.find(a_song.token); it != introCache.end()) {
+				const float v = it->second;
+				return v > 0.01f ? v : a_fallback;
+			}
+		}
+		float intro = 0.0f;
+		try {
+			const auto path = MusicPath(a_song);
+			MusicAnalyzer::Get().Analyze(path, a_song.oarSubmod);
+			const auto cue = MusicAnalyzer::Get().Cue();
+			if (cue.detected && cue.introEnd > 0.01f && cue.introEnd < a_song.duration - 0.25f) {
+				intro = cue.introEnd;
+			}
+		} catch (...) {
+			intro = 0.0f;
+		}
+		std::scoped_lock lock(introMutex);
+		introCache[a_song.token] = intro;
+		return intro > 0.01f ? intro : a_fallback;
+	}
+
+	void LDACatalog::WarmIntroCache()
+	{
+		static std::atomic<bool> warmed{ false };
+		if (warmed.exchange(true)) return;
+		if (songs.empty()) return;
+		std::thread([this]() {
+			for (const auto& song : songs) {
+				{
+					std::scoped_lock lock(introMutex);
+					if (introCache.count(song.token)) continue;
+				}
+				IntroSeconds(song, 0.0f);
+			}
+			std::scoped_lock lock(introMutex);
+			spdlog::info("[VictoryEncore] song intro cache warmed: {}/{} analyzed, {} with detected intro",
+				introCache.size(), songs.size(),
+				std::count_if(introCache.begin(), introCache.end(),
+					[](const auto& kv) { return kv.second > 0.01f; }));
+		}).detach();
 	}
 }

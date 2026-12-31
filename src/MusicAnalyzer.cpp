@@ -355,6 +355,18 @@ namespace VE
 		return instance;
 	}
 
+	void MusicAnalyzer::SetCue(const MusicCue& a_cue)
+	{
+		std::scoped_lock lock(cueLock);
+		cue = a_cue;
+	}
+
+	MusicCue MusicAnalyzer::Cue() const
+	{
+		std::scoped_lock lock(cueLock);
+		return cue;
+	}
+
 	void MusicAnalyzer::Analyze(const std::string& a_path, const std::string& a_edid)
 	{
 		std::ifstream f(a_path, std::ios::binary);
@@ -363,6 +375,7 @@ namespace VE
 		}
 		if (!f.is_open()) {
 			spdlog::error("[VictoryEncore] music file not readable: '{}'", a_path);
+			std::scoped_lock lock(cueLock);
 			cue = MusicCue{};
 			cue.file = a_path;
 			cue.edid = a_edid;
@@ -375,12 +388,15 @@ namespace VE
 		const auto audio = DecodeWav(data);
 		if (audio.mid.empty() || audio.sampleRate <= 0.0f) {
 			spdlog::error("[VictoryEncore] not a supported PCM WAV: '{}'", a_path);
+			std::scoped_lock lock(cueLock);
 			cue = MusicCue{};
 			cue.file = a_path;
 			cue.edid = a_edid;
 			return;
 		}
-		cue = AnalyzeChannels(audio.mid, audio.side, audio.sampleRate, a_path, a_edid);
+		auto out = AnalyzeChannels(audio.mid, audio.side, audio.sampleRate, a_path, a_edid);
+		std::scoped_lock lock(cueLock);
+		cue = std::move(out);
 	}
 
 	MusicCue MusicAnalyzer::AnalyzeChannels(const std::vector<float>& a_mid,

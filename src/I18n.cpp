@@ -59,6 +59,9 @@ namespace
 		"Current Music",
 		"None",
 		"VictoryEncore",
+		"Trigger Random Dance On Victory",
+		"Use Custom Music",
+		"Custom Music Track",
 	};
 
 	std::vector<std::string> g_languages{};

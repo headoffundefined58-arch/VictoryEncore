@@ -197,6 +197,10 @@ namespace VE
 		}
 
 		s.victoryDelay = GetFloat(map, "victorydelay", 1.2f);
+		s.randomDanceOnVictory = GetBool(map, "brandomdanceonvictory", true);
+		s.useCustomMusic = GetBool(map, "busecustommusic", false);
+		s.customMusicFile = GetStr(map, "custommusicfile", "");
+		s.detectSongIntro = GetBool(map, "bdetectsongintro", true);
 		s.enemySearchRadius = GetFloat(map, "enemysearchradius", 12000.0f);
 		s.minKills = GetInt(map, "minkills", 1);
 		s.killSegmentDuration = GetFloat(map, "killsegmentduration", 2.2f);
@@ -243,6 +247,10 @@ namespace VE
 			{ "musicvolumepercent", std::to_string(s.musicVolumePct) },
 			{ "musicvolume", fmt::format("{:.2f}", s.VolumeRatio()) },
 			{ "dancetoken", std::to_string(s.danceToken) },
+			{ "brandomdanceonvictory", s.randomDanceOnVictory ? "1" : "0" },
+			{ "busecustommusic", s.useCustomMusic ? "1" : "0" },
+			{ "custommusicfile", s.customMusicFile },
+			{ "bdetectsongintro", s.detectSongIntro ? "1" : "0" },
 			{ "maxdancers", std::to_string(s.maxDancers) },
 			{ "bunequipweapons", s.unequipWeapons ? "1" : "0" },
 			{ "bunequipshield", s.unequipShield ? "1" : "0" },
@@ -297,6 +305,8 @@ namespace VE
 			if (k == "bplayervictory" || k == "bfollowervictory" || k == "bnpcvictory" ||
 			    k == "baddpartners" || k == "dancepartners" || k == "menulanguage" ||
 			    k == "musicvolume" || k == "musicvolumepercent" || k == "dancetoken" ||
+			    k == "brandomdanceonvictory" || k == "busecustommusic" ||
+			    k == "custommusicfile" || k == "bdetectsongintro" ||
 			    k.starts_with("maxdancers") || k.starts_with("bunequip") ||
 			    k.starts_with("busetcl") || k.starts_with("btoggle") ||
 			    k.starts_with("formation") || k.starts_with("savedformation")) {

@@ -1,7 +1,9 @@
 #pragma once
 
 #include <array>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace VE
@@ -88,9 +90,20 @@ namespace VE
 		[[nodiscard]] CameraTrack LoadCamera(const LDASong& a_song) const;
 		[[nodiscard]] FacialTrack LoadFacial(const LDASong& a_song) const;
 
+		// Per-song intro end (seconds), detected from music.wav audio features.
+		// Returns the cached analysis when available, otherwise analyzes
+		// synchronously; a_fallback is used when no intro can be detected.
+		[[nodiscard]] float IntroSeconds(const LDASong& a_song, float a_fallback);
+
+		// Analyzes every song's intro on a background thread so the first
+		// showcase start does not hitch on a fresh install.
+		void WarmIntroCache();
+
 	private:
 		std::string       root{};
 		std::vector<LDASong> songs{};
+		mutable std::mutex introMutex{};
+		std::unordered_map<int, float> introCache{};
 
 		LDACatalog() = default;
 		LDACatalog(const LDACatalog&) = delete;
