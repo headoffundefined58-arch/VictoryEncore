@@ -58,6 +58,7 @@ namespace
 		"Formation",
 		"Current Music",
 		"None",
+		"VictoryEncore",
 	};
 
 	std::vector<std::string> g_languages{};

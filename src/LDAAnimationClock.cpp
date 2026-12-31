@@ -289,8 +289,10 @@ namespace VE
 		const char* names[] = { "Update", "Deactivate", "Generate" };
 		void* originals[3]{};
 		for (std::size_t i = 0; i < 3; ++i) {
-			if (!Executable(reinterpret_cast<std::uintptr_t>(slots[i])) ||
-				!Executable(reinterpret_cast<std::uintptr_t>(*slots[i]))) {
+			// Only the slot CONTENT (the function pointer) must be executable;
+			// the vtable itself lives in read-only data, so checking the slot
+			// address would always fail and silently disable the clock.
+			if (!Executable(reinterpret_cast<std::uintptr_t>(*slots[i]))) {
 				spdlog::error("[VictoryEncore] hkbClipGenerator vtable {} is not executable", names[i]);
 				return false;
 			}

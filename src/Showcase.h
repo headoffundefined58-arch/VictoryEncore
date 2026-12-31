@@ -126,6 +126,7 @@ namespace VE
 		RE::BGSKeyword*                      humanoidKeyword{ nullptr };
 
 		bool                                 spaceWasDown{ false };
+		bool                                 controlsLocked{ false };
 		bool                                 volPlusWasDown{ false };
 		bool                                 volMinusWasDown{ false };
 		float                                volumeHoldTimer{ 0.0f };
@@ -157,6 +158,8 @@ namespace VE
 		void ApplyVolumeDelta(int a_step);
 		void BeginDanceStage();
 		void ClearDance();
+		void LockControls();
+		void UnlockControls();
 		void IntroCamera(RE::Actor* a_target, float a_montageTime);
 		void RestoreCamera();
 		void TriggerSegment(std::size_t a_index);

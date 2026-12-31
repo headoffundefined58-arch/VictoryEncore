@@ -43,6 +43,7 @@ namespace VE
 			FormationSlot,
 			CurrentSong,
 			None,
+			MenuTitle,
 			Count
 		};
 

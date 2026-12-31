@@ -386,7 +386,11 @@ namespace VE
 				return false;
 			}
 			LoadTranslations();
-			g_api.addSectionItem("VictoryEncore/Settings", &RenderPage);
+			// Section and item names must stay alive; SMF keeps the pointer.
+			static std::string sectionPath;
+			sectionPath = std::string(I18n::T(I18n::Str::MenuTitle)) + "/" +
+				I18n::T(I18n::Str::StageSettings);
+			g_api.addSectionItem(sectionPath.c_str(), &RenderPage);
 			if (g_api.registerHud && g_api.begin && g_api.end && g_api.setNextWindowPos) {
 				g_hudId = g_api.registerHud(&RenderVolumeToast);
 			}

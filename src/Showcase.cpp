@@ -10,6 +10,9 @@
 #include "ReplayPlanner.h"
 #include "SMFMenu.h"
 
+#include "RE/C/ControlMap.h"
+#include "RE/U/UserEvents.h"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -244,6 +247,10 @@ namespace VE
 		LoadKillmoveTable();
 		LDACatalog::Get().Load(Settings::Get().ldaRoot);
 		ResolveForms();
+		if (::GetModuleHandleW(L"DanceStudio.dll")) {
+			spdlog::warn("[VictoryEncore] LDA:R runtime (DanceStudio.dll) is loaded; its camera "
+			             "and session logic will fight ours - disable the LDA mod in MO2");
+		}
 	}
 
 	void Showcase::OnSettingsChanged()
@@ -714,6 +721,7 @@ namespace VE
 	void Showcase::BeginDanceStage()
 	{
 		if (!currentSong) return;
+		LockControls();
 		std::vector<const void*> characters;
 		for (const auto& handle : stagePerformers) {
 			if (auto* actor = handle.get(); actor && !actor->IsDead()) {
@@ -738,11 +746,41 @@ namespace VE
 		}
 	}
 
+	void Showcase::LockControls()
+	{
+		auto* cm = RE::ControlMap::GetSingleton();
+		if (!cm || controlsLocked) return;
+		using UEFlag = RE::UserEvents::USER_EVENT_FLAG;
+		cm->ToggleControls(UEFlag::kMovement, false);
+		cm->ToggleControls(UEFlag::kSneaking, false);
+		cm->ToggleControls(UEFlag::kActivate, false);
+		cm->ToggleControls(UEFlag::kFighting, false);
+		cm->ToggleControls(UEFlag::kPOVSwitch, false);
+		controlsLocked = true;
+		spdlog::info("[VictoryEncore] player controls locked for showcase");
+	}
+
+	void Showcase::UnlockControls()
+	{
+		if (!controlsLocked) return;
+		auto* cm = RE::ControlMap::GetSingleton();
+		controlsLocked = false;
+		if (!cm) return;
+		using UEFlag = RE::UserEvents::USER_EVENT_FLAG;
+		cm->ToggleControls(UEFlag::kMovement, true);
+		cm->ToggleControls(UEFlag::kSneaking, true);
+		cm->ToggleControls(UEFlag::kActivate, true);
+		cm->ToggleControls(UEFlag::kFighting, true);
+		cm->ToggleControls(UEFlag::kPOVSwitch, true);
+		spdlog::info("[VictoryEncore] player controls restored");
+	}
+
 	void Showcase::ClearDance()
 	{
 		DancePlayback::Get().Stop();
 		LDAAnimationClock::Get().Stop();
 		LDAFacialController::Get().Stop();
+		UnlockControls();
 		for (const auto& handle : stagePerformers) {
 			if (auto* actor = handle.get(); actor && !actor->IsDead()) {
 				actor->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));

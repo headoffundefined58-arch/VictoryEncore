@@ -49,6 +49,8 @@ namespace VE
 	{
 		if (songGlobal) {
 			songGlobal->value = static_cast<float>(a_token);
+			spdlog::info("[VictoryEncore] dance token set: {} -> value={:.1f}",
+				kDanceTokenGlobal, songGlobal->value);
 		}
 	}
 
@@ -94,6 +96,8 @@ namespace VE
 			// replacement fires.
 			if (faction && !actor->IsInFaction(faction)) {
 				actor->AddToFaction(faction, 1);
+				spdlog::info("[VictoryEncore] added '{}' to {} faction: now member={}",
+					actor->GetName(), kParticipantsFaction, actor->IsInFaction(faction));
 			}
 			KickIdle(actor);
 		}
