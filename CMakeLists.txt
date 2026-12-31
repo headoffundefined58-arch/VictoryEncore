@@ -39,8 +39,9 @@ set(SOURCES
     src/MusicCatalog.cpp
     src/I18n.cpp
     src/SMFMenu.cpp
-    src/Showcase.cpp
-    src/Hooks.cpp
+	src/Showcase.cpp
+	src/MainPump.cpp
+	src/Hooks.cpp
 )
 
 add_library(${PROJECT_NAME} SHARED ${SOURCES})

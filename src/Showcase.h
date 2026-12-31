@@ -49,12 +49,6 @@ namespace VE
 		[[nodiscard]] std::string ByTokenTitle(int a_token) const;
 		void OnFrame(float a_delta);
 
-		// Camera-driven fallback tick: returns true when the player-actor
-		// update path has not run for >150 ms while a show/preview is active,
-		// letting PlayerCamera::Update keep the showcase alive.
-		bool  ShouldCameraDriveTick();
-		void OnCameraUpdate(float a_delta);
-
 		// Troupe / formation controls.
 		void DismissDancers();
 		[[nodiscard]] int MaxDancers() const noexcept;

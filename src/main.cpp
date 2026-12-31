@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "Hooks.h"
+#include "MainPump.h"
 #include "SMFMenu.h"
 #include "Settings.h"
 #include "Showcase.h"
@@ -39,6 +40,9 @@ namespace
 			break;
 		case SKSE::MessagingInterface::kDataLoaded:
 			VE::Showcase::Get().Initialize();
+			// Per-frame main-thread pump (Main::Update call site) must be up
+			// before anything relies on Showcase::OnFrame advancing.
+			VE::MainPump::Install();
 			VE::Hooks::Install();
 			VE::SMFMenu::Register();
 			break;

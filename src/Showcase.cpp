@@ -7,6 +7,7 @@
 #include "LDAAnimationClock.h"
 #include "LDAFacial.h"
 #include "LDACamera.h"
+#include "MainPump.h"
 #include "Platform.h"
 #include "ReplayPlanner.h"
 #include "SessionInputGate.h"
@@ -1194,6 +1195,7 @@ namespace VE
 	namespace
 	{
 		std::atomic<long long> g_lastActorTickMs{ 0 };
+		std::uint64_t g_lastFrameSerial{ 0 };
 
 		long long NowMs()
 		{
@@ -1202,15 +1204,23 @@ namespace VE
 		}
 	}
 
-	bool Showcase::ShouldCameraDriveTick()
-	{
-		const long long last = g_lastActorTickMs.load(std::memory_order_acquire);
-		return NowMs() - last > 150;
-	}
-
 	void Showcase::OnFrame(float a_delta)
 	{
-		g_lastActorTickMs.store(NowMs(), std::memory_order_release);
+		const auto now = NowMs();
+		// Coalesce drivers by frame serial: MainPump bumps once per frame and
+		// Actor::Update may fire inside the same frame - advance the clock
+		// only once per frame (whichever driver arrives first wins).
+		const auto serial = MainPump::FrameSerial();
+		if (serial != 0 && serial == g_lastFrameSerial) {
+			return;
+		}
+		g_lastFrameSerial = serial;
+		const auto last = g_lastActorTickMs.exchange(now, std::memory_order_acq_rel);
+		// Self-computed delta: the MainPump thunk carries no delta argument,
+		// and switching drivers must not accumulate time twice per frame.
+		if (last != 0) {
+			a_delta = std::clamp(static_cast<float>(now - last) / 1000.0f, 0.0f, 0.1f);
+		}
 
 		// Refill the waveOut streaming buffers (4 x 0.2 s); without this the
 		// showcase music goes silent after ~0.8 s.
@@ -1411,11 +1421,5 @@ namespace VE
 				engagedAllies.clear();
 			}
 		}
-	}
-
-	void Showcase::OnCameraUpdate(float)
-	{
-		// Camera pose is written by LDACameraController right after
-		// PlayerCamera::Update, so authored/standby motion wins this frame.
 	}
 }
