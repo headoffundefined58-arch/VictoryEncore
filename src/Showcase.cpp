@@ -994,7 +994,7 @@ namespace VE
 
 	void Showcase::RestoreCamera()
 	{
-		LDACameraController::EndOwnership();
+		LDACameraController::Get().EndOwnership();
 		cameraSaved = false;
 		cameraOwned = false;
 	}

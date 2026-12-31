@@ -28,9 +28,9 @@ namespace VE
 		// --- Camera ownership (also used by the montage intro camera) ---
 		// Installs the FreeCameraState hooks, saves the player's camera mode,
 		// and switches the PlayerCamera to free camera. Idempotent.
-		static bool BeginOwnership();
+		bool BeginOwnership();
 		// Releases ownership: restores the saved camera mode, FOV and target.
-		static void EndOwnership();
+		void EndOwnership();
 
 		// Publishes the pose consumed by the FreeCameraState Get* hooks.
 		// Begins ownership automatically if not owned yet.
