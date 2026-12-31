@@ -2,6 +2,7 @@
 
 #include "Showcase.h"
 #include "DancePlayback.h"
+#include "GoroshiAudio.h"
 #include "LDAAudio.h"
 #include "LDAAnimationClock.h"
 #include "LDAFacial.h"
@@ -117,12 +118,13 @@ namespace VE
 
 	const std::vector<LDASong>& Showcase::Songs() const noexcept
 	{
-		return LDACatalog::Get().Entries();
+		return songView;
 	}
 
 	std::string Showcase::ByTokenTitle(int a_token) const
 	{
 		if (const auto* song = LDACatalog::Get().ByToken(a_token)) return song->title;
+		if (const auto* song = GoroshiCatalog::Get().ByToken(a_token)) return song->title;
 		return {};
 	}
 
@@ -246,18 +248,49 @@ namespace VE
 		Settings::Get().Load();
 		LoadKillmoveTable();
 		LDACatalog::Get().Load(Settings::Get().ldaRoot);
+		GoroshiCatalog::Get().Load();
 		ResolveForms();
 		if (::GetModuleHandleW(L"DanceStudio.dll")) {
 			spdlog::warn("[VictoryEncore] LDA:R runtime (DanceStudio.dll) is loaded; its camera "
-			             "and session logic will fight ours - disable the LDA mod in MO2");
+			             "and session logic will fight ours - disable the LDA:R plugin if dance "
+			             "or camera behaves oddly");
 		}
+		BuildSongView();
+	}
+
+	void Showcase::BuildSongView()
+	{
+		songView.clear();
+		if (DancePlayback::Get().Available() && !LDACatalog::Get().Entries().empty()) {
+			danceMode = DanceMode::kLdaR;
+			songView = LDACatalog::Get().Entries();
+		} else if (!GoroshiCatalog::Get().Entries().empty()) {
+			danceMode = DanceMode::kGoroshi;
+			songView.reserve(GoroshiCatalog::Get().Entries().size());
+			for (const auto& g : GoroshiCatalog::Get().Entries()) {
+				LDASong view;
+				view.token = g.token;
+				view.title = g.title;
+				view.duration = g.duration;
+				view.packageKind = "fnis";
+				songView.push_back(std::move(view));
+			}
+		} else {
+			danceMode = DanceMode::kNone;
+		}
+		spdlog::info("[VictoryEncore] dance mode: {} ({} songs)",
+			danceMode == DanceMode::kLdaR ? "LDA:R Dance Studio" :
+				danceMode == DanceMode::kGoroshi ? "classic Lets Dance Again (FNIS)" : "none",
+			songView.size());
 	}
 
 	void Showcase::OnSettingsChanged()
 	{
 		ResolveForms();
 		LDAAudio::Get().SetVolume(Settings::Get().VolumeRatio());
+		GoroshiAudio::Get().SetVolume(Settings::Get().VolumeRatio());
 		LDACatalog::Get().Load(Settings::Get().ldaRoot);
+		BuildSongView();
 		spdlog::info("[VictoryEncore] settings applied: player={} follower={} npc={} volume={}% maxDancers={}",
 			Settings::Get().playerVictory, Settings::Get().followerVictory,
 			Settings::Get().npcVictory, Settings::Get().musicVolumePct,
@@ -542,18 +575,42 @@ namespace VE
 	{
 		const auto& cfg = Settings::Get();
 		if (!a_winner || a_winner->IsDead()) return;
-		const auto& catalog = LDACatalog::Get();
-		const LDASong* song = cfg.danceToken > 0
-			? catalog.ByToken(cfg.danceToken)
-			: catalog.PickRandom(lastDanceToken);
-		if (!song) {
-			spdlog::error("[VictoryEncore] no LDA:R dance packages found under '{}'; skipping showcase",
-				cfg.ldaRoot);
+		const LDASong* song = nullptr;
+		currentGoroshi = nullptr;
+		if (danceMode == DanceMode::kLdaR) {
+			const auto& catalog = LDACatalog::Get();
+			song = cfg.danceToken > 0
+				? catalog.ByToken(cfg.danceToken)
+				: catalog.PickRandom(lastDanceToken);
+			if (!song) {
+				spdlog::error("[VictoryEncore] no LDA:R dance packages found under '{}'; skipping showcase",
+					cfg.ldaRoot);
+				return;
+			}
+			if (!LDAAudio::Get().Load(catalog.MusicPath(*song))) return;
+			currentCameraTrack = catalog.LoadCamera(*song);
+			currentFacialTrack = catalog.LoadFacial(*song);
+		} else if (danceMode == DanceMode::kGoroshi) {
+			const auto& catalog = GoroshiCatalog::Get();
+			currentGoroshi = cfg.danceToken > 0
+				? catalog.ByToken(cfg.danceToken)
+				: catalog.PickRandom(lastDanceToken);
+			if (!currentGoroshi) {
+				spdlog::error("[VictoryEncore] no classic Lets Dance Again songs found; skipping showcase");
+				return;
+			}
+			if (!GoroshiAudio::Get().Load(*currentGoroshi)) return;
+			auto it = std::find_if(songView.begin(), songView.end(),
+				[&](const LDASong& v) { return v.token == currentGoroshi->token; });
+			if (it == songView.end()) return;
+			song = &*it;
+			currentCameraTrack = CameraTrack{};
+			currentFacialTrack = FacialTrack{};
+		} else {
+			spdlog::error("[VictoryEncore] neither LDA (Dance Studio) nor classic Lets Dance Again "
+			              "is installed; skipping showcase");
 			return;
 		}
-		if (!LDAAudio::Get().Load(catalog.MusicPath(*song))) return;
-		currentCameraTrack = catalog.LoadCamera(*song);
-		currentFacialTrack = catalog.LoadFacial(*song);
 		const float intro = (std::clamp)(cfg.introReplaySeconds, 0.0f,
 			(std::max)(0.0f, song->duration - 1.0f));
 		introEnd = intro;
@@ -591,7 +648,10 @@ namespace VE
 		AddStagePerformers(performers);
 		ApplyStageOptions();
 
-		if (!LDAAudio::Get().Play(cfg.VolumeRatio())) {
+		const bool playing = danceMode == DanceMode::kGoroshi
+			? GoroshiAudio::Get().Play(cfg.VolumeRatio())
+			: LDAAudio::Get().Play(cfg.VolumeRatio());
+		if (!playing) {
 			Abort();
 			return;
 		}
@@ -599,9 +659,10 @@ namespace VE
 		IntroCamera(a_winner, 0.0f);
 
 		spdlog::info("[VictoryEncore] SHOWCASE START: winner='{}' npcMode={} kills={} "
-		             "song='{}' token={} submod={} intro={:.2f}s duration={:.2f}s segments={} dancers={} "
+		             "song='{}' token={} mode={} intro={:.2f}s duration={:.2f}s segments={} dancers={} "
 		             "camera={} facial={}",
-			a_winner->GetName(), npcMode, killCount, song->title, song->token, song->oarSubmod,
+			a_winner->GetName(), npcMode, killCount, song->title, song->token,
+			danceMode == DanceMode::kLdaR ? "LDA:R" : "FNIS",
 			introEnd, songDuration, plan.size(), stagePerformers.size(),
 			currentCameraTrack.Valid(), currentFacialTrack.Valid());
 	}
@@ -722,6 +783,14 @@ namespace VE
 	{
 		if (!currentSong) return;
 		LockControls();
+		if (danceMode == DanceMode::kGoroshi) {
+			// Classic FNIS route: ldaNNN graph events drive the full authored
+			// choreography from the working mod; no OAR session is involved.
+			LDACameraController::Get().Start(&emptyCameraTrack, winner.get(),
+				Settings::Get().manualCameraIdleTimeout, Settings::Get().cameraOrbitSpeed);
+			TriggerGoroshiDance();
+			return;
+		}
 		std::vector<const void*> characters;
 		for (const auto& handle : stagePerformers) {
 			if (auto* actor = handle.get(); actor && !actor->IsDead()) {
@@ -775,10 +844,44 @@ namespace VE
 		spdlog::info("[VictoryEncore] player controls restored");
 	}
 
+	void Showcase::TriggerGoroshiDance()
+	{
+		if (!currentGoroshi) return;
+		for (std::size_t i = 0; i < stagePerformers.size(); ++i) {
+			auto* actor = stagePerformers[i].get();
+			if (!actor || actor->IsDead()) continue;
+			const auto ev = GoroshiCatalog::Get().EventFor(*currentGoroshi, i);
+			if (ev.empty()) continue;
+			actor->NotifyAnimationGraph(RE::BSFixedString(ev.c_str()));
+		}
+	}
+
+	float Showcase::MusicPosition() const noexcept
+	{
+		return danceMode == DanceMode::kGoroshi
+			? GoroshiAudio::Get().Position()
+			: LDAAudio::Get().Position();
+	}
+
+	bool Showcase::MusicPlaying() const noexcept
+	{
+		return danceMode == DanceMode::kGoroshi
+			? GoroshiAudio::Get().IsPlaying()
+			: LDAAudio::Get().IsPlaying();
+	}
+
+	void Showcase::StopMusic()
+	{
+		GoroshiAudio::Get().Stop();
+		LDAAudio::Get().Stop();
+	}
+
 	void Showcase::ClearDance()
 	{
-		DancePlayback::Get().Stop();
-		LDAAnimationClock::Get().Stop();
+		if (danceMode != DanceMode::kGoroshi) {
+			DancePlayback::Get().Stop();
+			LDAAnimationClock::Get().Stop();
+		}
 		LDAFacialController::Get().Stop();
 		UnlockControls();
 		for (const auto& handle : stagePerformers) {
@@ -837,7 +940,7 @@ namespace VE
 	{
 		phase = Phase::kFadeOut;
 		phaseTime = 0.0f;
-		LDAAudio::Get().Stop();
+		StopMusic();
 		LDACameraController::Get().Stop();
 		ClearDance();
 		ClearStagePerformers();
@@ -850,7 +953,7 @@ namespace VE
 
 	void Showcase::Abort()
 	{
-		LDAAudio::Get().Stop();
+		StopMusic();
 		LDACameraController::Get().Stop();
 		ClearDance();
 		ClearStagePerformers();
@@ -892,6 +995,7 @@ namespace VE
 		auto& cfg = Settings::Mutable();
 		cfg.musicVolumePct = (std::clamp)(cfg.musicVolumePct + a_step, 0, 100);
 		LDAAudio::Get().SetVolume(cfg.VolumeRatio());
+		GoroshiAudio::Get().SetVolume(cfg.VolumeRatio());
 		SMFMenu::ShowVolumeToast(cfg.musicVolumePct);
 		Settings::Save();
 		spdlog::info("[VictoryEncore] volume {}%", cfg.musicVolumePct);
@@ -940,7 +1044,7 @@ namespace VE
 	{
 		phaseTime += a_delta;
 		montageTime += a_delta;
-		musicTimer = LDAAudio::Get().Position();
+		musicTimer = MusicPosition();
 		if (!plan.empty() && segmentTimes.size() == plan.size()) {
 			while (planIndex + 1 < plan.size() && montageTime >= segmentTimes[planIndex + 1]) {
 				++planIndex;
@@ -966,16 +1070,20 @@ namespace VE
 	void Showcase::UpdateDance(float a_delta)
 	{
 		phaseTime += a_delta;
-		musicTimer = LDAAudio::Get().Position();
-		LDAAnimationClock::Get().SetSeconds(musicTimer);
-		DancePlayback::Get().Update(a_delta);
+		musicTimer = MusicPosition();
+		if (danceMode == DanceMode::kLdaR) {
+			LDAAnimationClock::Get().SetSeconds(musicTimer);
+			DancePlayback::Get().Update(a_delta);
+		}
 		LDACameraController::Get().Update(musicTimer, a_delta);
-		for (const auto& handle : stagePerformers) {
-			if (auto* actor = handle.get(); actor && !actor->IsDead()) {
-				LDAFacialController::Get().Update(musicTimer, actor);
+		if (danceMode == DanceMode::kLdaR) {
+			for (const auto& handle : stagePerformers) {
+				if (auto* actor = handle.get(); actor && !actor->IsDead()) {
+					LDAFacialController::Get().Update(musicTimer, actor);
+				}
 			}
 		}
-		if (musicTimer >= songDuration - 0.15f || !LDAAudio::Get().IsPlaying()) {
+		if (musicTimer >= songDuration - 0.15f || !MusicPlaying()) {
 			StartFadeOut();
 		}
 	}
@@ -1005,34 +1113,58 @@ namespace VE
 			return;
 		}
 		auto* player = RE::PlayerCharacter::GetSingleton();
-		const auto* song = LDACatalog::Get().ByToken(a_token);
-		if (!player || player->IsDead() || !song) {
-			spdlog::warn("[VictoryEncore] preview song token {} not found", a_token);
-			return;
-		}
+		if (!player || player->IsDead()) return;
 		if (previewMode) StopPreview();
 		if (phase != Phase::kIdle) Abort();
 		ResolveForms();
-		const auto& catalog = LDACatalog::Get();
-		if (!LDAAudio::Get().Load(catalog.MusicPath(*song))) return;
-		currentCameraTrack = catalog.LoadCamera(*song);
-		currentFacialTrack = catalog.LoadFacial(*song);
+		const GoroshiSong* gs = nullptr;
+		const LDASong* song = nullptr;
+		if (danceMode == DanceMode::kGoroshi) {
+			gs = GoroshiCatalog::Get().ByToken(a_token);
+			if (!gs) {
+				spdlog::warn("[VictoryEncore] preview song token {} not found", a_token);
+				return;
+			}
+			if (!GoroshiAudio::Get().Load(*gs)) return;
+			auto it = std::find_if(songView.begin(), songView.end(),
+				[&](const LDASong& v) { return v.token == a_token; });
+			if (it == songView.end()) return;
+			song = &*it;
+			currentCameraTrack = CameraTrack{};
+			currentFacialTrack = FacialTrack{};
+		} else {
+			const auto& catalog = LDACatalog::Get();
+			song = catalog.ByToken(a_token);
+			if (!song) {
+				spdlog::warn("[VictoryEncore] preview song token {} not found", a_token);
+				return;
+			}
+			if (!LDAAudio::Get().Load(catalog.MusicPath(*song))) return;
+			currentCameraTrack = catalog.LoadCamera(*song);
+			currentFacialTrack = catalog.LoadFacial(*song);
+		}
 		previewMode = true;
 		previewToken = a_token;
 		currentSong = song;
+		currentGoroshi = gs;
 		songDuration = song->duration;
+		lastDanceToken = a_token;
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
 		BeginDanceStage();
-		if (!LDAAudio::Get().Play(Settings::Get().VolumeRatio())) {
+		const bool playing = danceMode == DanceMode::kGoroshi
+			? GoroshiAudio::Get().Play(Settings::Get().VolumeRatio())
+			: LDAAudio::Get().Play(Settings::Get().VolumeRatio());
+		if (!playing) {
 			StopPreview();
 			return;
 		}
 		phase = Phase::kDance;
 		phaseTime = 0.0f;
 		musicTimer = 0.0f;
-		spdlog::info("[VictoryEncore] SONG PREVIEW: '{}' token={} submod={} duration={:.2f}s",
-			song->title, song->token, song->oarSubmod, song->duration);
+		spdlog::info("[VictoryEncore] SONG PREVIEW: '{}' token={} mode={} duration={:.2f}s",
+			song->title, song->token,
+			danceMode == DanceMode::kLdaR ? "LDA:R" : "FNIS", song->duration);
 	}
 
 	void Showcase::StopPreview()
@@ -1040,7 +1172,7 @@ namespace VE
 		if (!previewMode) return;
 		previewMode = false;
 		previewToken = 0;
-		LDAAudio::Get().Stop();
+		StopMusic();
 		LDACameraController::Get().Stop();
 		ClearDance();
 		ClearStagePerformers();

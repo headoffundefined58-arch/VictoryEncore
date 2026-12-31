@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GoroshiCatalog.h"
 #include "LDACatalog.h"
 #include "LDACamera.h"
 #include "Settings.h"
@@ -59,6 +60,16 @@ namespace VE
 			kFadeOut,
 		};
 
+		// Which installed dance mod drives the showcase. Detected once at init:
+		// LDA (Dance Studio / LDA-R assets) when DanceStudioData forms resolve,
+		// otherwise the classic Lets Dance Again FNIS route.
+		enum class DanceMode
+		{
+			kNone,
+			kLdaR,
+			kGoroshi,
+		};
+
 		struct CapturedAction
 		{
 			std::string                 event{};
@@ -108,7 +119,10 @@ namespace VE
 		bool                                 previewMode{ false };
 		int                                  previewToken{ 0 };
 		int                                  lastDanceToken{ 0 };
+		DanceMode                            danceMode{ DanceMode::kNone };
+		std::vector<LDASong>                 songView{};
 		const LDASong*                       currentSong{ nullptr };
+		const GoroshiSong*                   currentGoroshi{ nullptr };
 		CameraTrack                          currentCameraTrack{};
 		CameraTrack                          emptyCameraTrack{};
 		FacialTrack                          currentFacialTrack{};
@@ -160,6 +174,11 @@ namespace VE
 		void ClearDance();
 		void LockControls();
 		void UnlockControls();
+		void TriggerGoroshiDance();
+		void BuildSongView();
+		[[nodiscard]] float MusicPosition() const noexcept;
+		[[nodiscard]] bool MusicPlaying() const noexcept;
+		void StopMusic();
 		void IntroCamera(RE::Actor* a_target, float a_montageTime);
 		void RestoreCamera();
 		void TriggerSegment(std::size_t a_index);
