@@ -1,7 +1,10 @@
 #include "PCH.h"
 
 #include "Showcase.h"
-#include "GoroshiAudio.h"
+#include "DancePlayback.h"
+#include "LDAAudio.h"
+#include "LDAAnimationClock.h"
+#include "LDAFacial.h"
 #include "LDACamera.h"
 #include "Platform.h"
 #include "ReplayPlanner.h"
@@ -109,14 +112,14 @@ namespace VE
 		return instance;
 	}
 
-	const std::vector<GoroshiSong>& Showcase::Songs() const noexcept
+	const std::vector<LDASong>& Showcase::Songs() const noexcept
 	{
-		return GoroshiCatalog::Get().Entries();
+		return LDACatalog::Get().Entries();
 	}
 
 	std::string Showcase::ByTokenTitle(int a_token) const
 	{
-		if (const auto* song = GoroshiCatalog::Get().ByToken(a_token)) return song->title;
+		if (const auto* song = LDACatalog::Get().ByToken(a_token)) return song->title;
 		return {};
 	}
 
@@ -218,6 +221,9 @@ namespace VE
 	void Showcase::ResolveForms()
 	{
 		humanoidKeyword = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("ActorTypeHumanoid");
+		DancePlayback::Get().ResolveForms();
+		LDAAnimationClock::Get().SetOAR(LDAAnimationClock::Get().OARApi());
+		LDAAnimationClock::Get().Install();
 		if (!sink) {
 			sink = new AnimEventSink();
 			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
@@ -236,14 +242,15 @@ namespace VE
 	{
 		Settings::Get().Load();
 		LoadKillmoveTable();
-		GoroshiCatalog::Get().Load();
+		LDACatalog::Get().Load(Settings::Get().ldaRoot);
 		ResolveForms();
 	}
 
 	void Showcase::OnSettingsChanged()
 	{
 		ResolveForms();
-		GoroshiAudio::Get().SetVolume(Settings::Get().VolumeRatio());
+		LDAAudio::Get().SetVolume(Settings::Get().VolumeRatio());
+		LDACatalog::Get().Load(Settings::Get().ldaRoot);
 		spdlog::info("[VictoryEncore] settings applied: player={} follower={} npc={} volume={}% maxDancers={}",
 			Settings::Get().playerVictory, Settings::Get().followerVictory,
 			Settings::Get().npcVictory, Settings::Get().musicVolumePct,
@@ -528,15 +535,18 @@ namespace VE
 	{
 		const auto& cfg = Settings::Get();
 		if (!a_winner || a_winner->IsDead()) return;
-		const auto& catalog = GoroshiCatalog::Get();
-		const GoroshiSong* song = cfg.danceToken > 0
+		const auto& catalog = LDACatalog::Get();
+		const LDASong* song = cfg.danceToken > 0
 			? catalog.ByToken(cfg.danceToken)
 			: catalog.PickRandom(lastDanceToken);
 		if (!song) {
-			spdlog::error("[VictoryEncore] no Goroshi dance/music songs found; skipping showcase");
+			spdlog::error("[VictoryEncore] no LDA:R dance packages found under '{}'; skipping showcase",
+				cfg.ldaRoot);
 			return;
 		}
-		if (!GoroshiAudio::Get().Load(*song)) return;
+		if (!LDAAudio::Get().Load(catalog.MusicPath(*song))) return;
+		currentCameraTrack = catalog.LoadCamera(*song);
+		currentFacialTrack = catalog.LoadFacial(*song);
 		const float intro = (std::clamp)(cfg.introReplaySeconds, 0.0f,
 			(std::max)(0.0f, song->duration - 1.0f));
 		introEnd = intro;
@@ -555,8 +565,8 @@ namespace VE
 		phase = Phase::kMontage;
 		phaseTime = 0.0f;
 
-		// Goroshi's paired dance + music: FNIS ldaNNN events are driven by the
-		// same behavior graph that the working mod uses, no OAR priority conflict.
+		// LDA:R package: music.wav + dance + camera + facial all belong to the
+		// same song and are played back from the same audio clock.
 		std::vector<RE::NiPointer<RE::Actor>> performers;
 		performers.push_back(RE::NiPointer<RE::Actor>{ a_winner });
 		if (!npcMode && cfg.addPartners && !cfg.dancePartners.empty()) {
@@ -574,7 +584,7 @@ namespace VE
 		AddStagePerformers(performers);
 		ApplyStageOptions();
 
-		if (!GoroshiAudio::Get().Play(cfg.VolumeRatio())) {
+		if (!LDAAudio::Get().Play(cfg.VolumeRatio())) {
 			Abort();
 			return;
 		}
@@ -582,9 +592,11 @@ namespace VE
 		IntroCamera(a_winner, 0.0f);
 
 		spdlog::info("[VictoryEncore] SHOWCASE START: winner='{}' npcMode={} kills={} "
-		             "song='{}' token={} intro={:.2f}s duration={:.2f}s segments={} dancers={}",
-			a_winner->GetName(), npcMode, killCount, song->title, song->token,
-			introEnd, songDuration, plan.size(), stagePerformers.size());
+		             "song='{}' token={} submod={} intro={:.2f}s duration={:.2f}s segments={} dancers={} "
+		             "camera={} facial={}",
+			a_winner->GetName(), npcMode, killCount, song->title, song->token, song->oarSubmod,
+			introEnd, songDuration, plan.size(), stagePerformers.size(),
+			currentCameraTrack.Valid(), currentFacialTrack.Valid());
 	}
 
 	void Showcase::StartNPCShowcase(RE::Actor* a_killer)
@@ -604,7 +616,7 @@ namespace VE
 			stagePerformers.push_back(handle);
 		}
 		// Place dancers according to the configured formation, relative to the
-		// winner's position and heading (same convention as Goroshi LDA).
+		// winner's position and heading (same convention as the original dance mods).
 		auto* lead = stagePerformers.empty() ? nullptr : stagePerformers.front().get();
 		if (lead) {
 			const auto base = lead->GetPosition();
@@ -683,27 +695,58 @@ namespace VE
 		}
 	}
 
-	void Showcase::TriggerDance()
+	const void* Showcase::CharacterInstance(RE::Actor* a_actor) const
+	{
+		if (!a_actor) return nullptr;
+		RE::BSTSmartPointer<RE::BSAnimationGraphManager> manager;
+		if (!a_actor->GetAnimationGraphManager(manager) || !manager) return nullptr;
+		RE::BSSpinLockGuard lock(manager->GetRuntimeData().updateLock);
+		for (auto& g : manager->graphs) {
+			if (g && g->holder == a_actor &&
+				(std::string_view(g->projectName.c_str()) == "DefaultFemale" ||
+				 std::string_view(g->projectName.c_str()) == "DefaultMale")) {
+				return &g->characterInstance;
+			}
+		}
+		return nullptr;
+	}
+
+	void Showcase::BeginDanceStage()
 	{
 		if (!currentSong) return;
-		for (std::size_t i = 0; i < stagePerformers.size(); ++i) {
-			auto* actor = stagePerformers[i].get();
-			if (!actor || actor->IsDead()) continue;
-			const auto ev = GoroshiCatalog::Get().EventFor(*currentSong, i);
-			if (ev.empty()) continue;
-			actor->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
-			actor->NotifyAnimationGraph(RE::BSFixedString(ev.c_str()));
+		std::vector<const void*> characters;
+		for (const auto& handle : stagePerformers) {
+			if (auto* actor = handle.get(); actor && !actor->IsDead()) {
+				if (const void* ch = CharacterInstance(actor)) characters.push_back(ch);
+			}
 		}
-		danceReapplyTimer = 0.0f;
-		danceReapplyLeft = 2;
+		++danceEpoch;
+		LDAAnimationClock::Get().Start(danceEpoch, characters, currentSong->oarSubmod,
+			songDuration);
+		// Faction + song token + ClearConditionStateData + IdleForceDefaultState:
+		// the DS_* OAR submod then replaces the vanilla standing idle with the
+		// full authored choreography, on every dancer.
+		DancePlayback::Get().Start(stagePerformers, currentSong->token);
+		LDACameraController::Get().Start(
+			currentCameraTrack.Valid() ? &currentCameraTrack : &emptyCameraTrack,
+			winner.get(), Settings::Get().manualCameraIdleTimeout,
+			Settings::Get().cameraOrbitSpeed);
+		if (currentFacialTrack.Valid()) {
+			LDAFacialController::Get().Start(&currentFacialTrack);
+		} else {
+			LDAFacialController::Get().Stop();
+		}
 	}
 
 	void Showcase::ClearDance()
 	{
-		danceReapplyLeft = 0;
+		DancePlayback::Get().Stop();
+		LDAAnimationClock::Get().Stop();
+		LDAFacialController::Get().Stop();
 		for (const auto& handle : stagePerformers) {
 			if (auto* actor = handle.get(); actor && !actor->IsDead()) {
 				actor->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
+				actor->ClearExpressionOverride();
 			}
 		}
 	}
@@ -756,7 +799,7 @@ namespace VE
 	{
 		phase = Phase::kFadeOut;
 		phaseTime = 0.0f;
-		GoroshiAudio::Get().Stop();
+		LDAAudio::Get().Stop();
 		LDACameraController::Get().Stop();
 		ClearDance();
 		ClearStagePerformers();
@@ -769,7 +812,7 @@ namespace VE
 
 	void Showcase::Abort()
 	{
-		GoroshiAudio::Get().Stop();
+		LDAAudio::Get().Stop();
 		LDACameraController::Get().Stop();
 		ClearDance();
 		ClearStagePerformers();
@@ -810,7 +853,7 @@ namespace VE
 	{
 		auto& cfg = Settings::Mutable();
 		cfg.musicVolumePct = (std::clamp)(cfg.musicVolumePct + a_step, 0, 100);
-		GoroshiAudio::Get().SetVolume(cfg.VolumeRatio());
+		LDAAudio::Get().SetVolume(cfg.VolumeRatio());
 		SMFMenu::ShowVolumeToast(cfg.musicVolumePct);
 		Settings::Save();
 		spdlog::info("[VictoryEncore] volume {}%", cfg.musicVolumePct);
@@ -859,7 +902,7 @@ namespace VE
 	{
 		phaseTime += a_delta;
 		montageTime += a_delta;
-		musicTimer = GoroshiAudio::Get().Position();
+		musicTimer = LDAAudio::Get().Position();
 		if (!plan.empty() && segmentTimes.size() == plan.size()) {
 			while (planIndex + 1 < plan.size() && montageTime >= segmentTimes[planIndex + 1]) {
 				++planIndex;
@@ -871,13 +914,10 @@ namespace VE
 		}
 		if (montageTime >= introEnd) {
 			RestoreCamera();
-			if (auto* center = winner.get()) {
-				LDACameraController::Get().Start(&emptyCameraTrack, center,
-					Settings::Get().manualCameraIdleTimeout, Settings::Get().cameraOrbitSpeed);
-			}
 			// Intro replay may have overridden the dancer's graph with killmove /
-			// attack events; start the paired ldaNNN dance once the chorus begins.
-			TriggerDance();
+			// attack events; once the body of the song begins, hand every dancer
+			// to the LDA:R OAR session (faction + token + idle kick).
+			BeginDanceStage();
 			phase = Phase::kDance;
 			phaseTime = 0.0f;
 			spdlog::info("[VictoryEncore] DANCE START at {:.2f}s / {:.2f}s song='{}'",
@@ -888,17 +928,16 @@ namespace VE
 	void Showcase::UpdateDance(float a_delta)
 	{
 		phaseTime += a_delta;
-		musicTimer = GoroshiAudio::Get().Position();
+		musicTimer = LDAAudio::Get().Position();
+		LDAAnimationClock::Get().SetSeconds(musicTimer);
+		DancePlayback::Get().Update(a_delta);
 		LDACameraController::Get().Update(musicTimer, a_delta);
-		if (danceReapplyLeft > 0) {
-			danceReapplyTimer += a_delta;
-			if (danceReapplyTimer >= 0.5f) {
-				danceReapplyTimer = 0.0f;
-				--danceReapplyLeft;
-				TriggerDance();
+		for (const auto& handle : stagePerformers) {
+			if (auto* actor = handle.get(); actor && !actor->IsDead()) {
+				LDAFacialController::Get().Update(musicTimer, actor);
 			}
 		}
-		if (musicTimer >= songDuration - 0.15f || !GoroshiAudio::Get().IsPlaying()) {
+		if (musicTimer >= songDuration - 0.15f || !LDAAudio::Get().IsPlaying()) {
 			StartFadeOut();
 		}
 	}
@@ -928,7 +967,7 @@ namespace VE
 			return;
 		}
 		auto* player = RE::PlayerCharacter::GetSingleton();
-		const auto* song = GoroshiCatalog::Get().ByToken(a_token);
+		const auto* song = LDACatalog::Get().ByToken(a_token);
 		if (!player || player->IsDead() || !song) {
 			spdlog::warn("[VictoryEncore] preview song token {} not found", a_token);
 			return;
@@ -936,25 +975,26 @@ namespace VE
 		if (previewMode) StopPreview();
 		if (phase != Phase::kIdle) Abort();
 		ResolveForms();
-		if (!GoroshiAudio::Get().Load(*song)) return;
+		const auto& catalog = LDACatalog::Get();
+		if (!LDAAudio::Get().Load(catalog.MusicPath(*song))) return;
+		currentCameraTrack = catalog.LoadCamera(*song);
+		currentFacialTrack = catalog.LoadFacial(*song);
 		previewMode = true;
 		previewToken = a_token;
 		currentSong = song;
 		songDuration = song->duration;
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
-		TriggerDance();
-		if (!GoroshiAudio::Get().Play(Settings::Get().VolumeRatio())) {
+		BeginDanceStage();
+		if (!LDAAudio::Get().Play(Settings::Get().VolumeRatio())) {
 			StopPreview();
 			return;
 		}
-		LDACameraController::Get().Start(&emptyCameraTrack, player,
-			Settings::Get().manualCameraIdleTimeout, Settings::Get().cameraOrbitSpeed);
 		phase = Phase::kDance;
 		phaseTime = 0.0f;
 		musicTimer = 0.0f;
-		spdlog::info("[VictoryEncore] SONG PREVIEW: '{}' token={} event={}",
-			song->title, song->token, song->events.front());
+		spdlog::info("[VictoryEncore] SONG PREVIEW: '{}' token={} submod={} duration={:.2f}s",
+			song->title, song->token, song->oarSubmod, song->duration);
 	}
 
 	void Showcase::StopPreview()
@@ -962,7 +1002,7 @@ namespace VE
 		if (!previewMode) return;
 		previewMode = false;
 		previewToken = 0;
-		GoroshiAudio::Get().Stop();
+		LDAAudio::Get().Stop();
 		LDACameraController::Get().Stop();
 		ClearDance();
 		ClearStagePerformers();

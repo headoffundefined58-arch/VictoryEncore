@@ -93,6 +93,7 @@ namespace
 	std::atomic<OAR_API::Animations::IAnimationsInterface*> g_oar{ nullptr };
 	std::atomic<std::uint64_t> g_epoch{ 0 };
 	std::atomic<bool> g_active{ false };
+	std::atomic<std::uint32_t> g_clocked{ 0 };
 	std::mutex g_lock{};
 	Playback g_playback{};
 	std::unordered_map<RE::hkbClipGenerator*, SavedClip> g_clips{};
@@ -165,6 +166,7 @@ namespace
 			saved.control = const_cast<void*>(control);
 			saved.controlLocalTime = control ? ReadF32(control, kCtrlOffLocalTime) : 0.0f;
 			it = g_clips.emplace(a_clip, saved).first;
+			g_clocked.fetch_add(1, std::memory_order_acq_rel);
 			spdlog::info("[VictoryEncore] OAR dance clip clocked: submod={} duration={:.3f}s",
 				p.submod, duration);
 		} else if (it->second.epoch != p.epoch || it->second.control != control) {
@@ -333,6 +335,7 @@ namespace VE
 		}
 		g_epoch.store(a_epoch, std::memory_order_release);
 		g_active.store(true, std::memory_order_release);
+		g_clocked.store(0, std::memory_order_release);
 	}
 
 	void LDAAnimationClock::SetSeconds(double a_seconds)
@@ -358,5 +361,16 @@ namespace VE
 	bool LDAAnimationClock::Active() const noexcept
 	{
 		return g_active.load(std::memory_order_acquire);
+	}
+
+	std::uint32_t LDAAnimationClock::ClockedCount() const noexcept
+	{
+		return g_clocked.load(std::memory_order_acquire);
+	}
+
+	OAR_API::Animations::IAnimationsInterface* LDAAnimationClock::OARApi()
+	{
+		ResolveOAR();
+		return g_oar.load(std::memory_order_acquire);
 	}
 }

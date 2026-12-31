@@ -1,6 +1,6 @@
 #pragma once
 
-#include "GoroshiCatalog.h"
+#include "LDACatalog.h"
 #include "LDACamera.h"
 #include "Settings.h"
 
@@ -33,12 +33,12 @@ namespace VE
 		void StopPreview();
 		[[nodiscard]] bool IsPreviewing() const noexcept { return previewMode; }
 		[[nodiscard]] int PreviewToken() const noexcept { return previewToken; }
-		[[nodiscard]] const std::vector<GoroshiSong>& Songs() const noexcept;
+		[[nodiscard]] const std::vector<LDASong>& Songs() const noexcept;
 		[[nodiscard]] std::string ByTokenTitle(int a_token) const;
 		void OnFrame(float a_delta);
 		void OnCameraUpdate(float a_delta);
 
-		// Goroshi-compatible troupe / formation controls.
+		// Troupe / formation controls.
 		void DismissDancers();
 		[[nodiscard]] int MaxDancers() const noexcept;
 		[[nodiscard]] int ActiveDancerCount() const noexcept { return static_cast<int>(stagePerformers.size()); }
@@ -108,8 +108,11 @@ namespace VE
 		bool                                 previewMode{ false };
 		int                                  previewToken{ 0 };
 		int                                  lastDanceToken{ 0 };
-		const GoroshiSong*                   currentSong{ nullptr };
+		const LDASong*                       currentSong{ nullptr };
+		CameraTrack                          currentCameraTrack{};
 		CameraTrack                          emptyCameraTrack{};
+		FacialTrack                          currentFacialTrack{};
+		std::uint64_t                        danceEpoch{ 0 };
 
 		bool                                 cameraSaved{ false };
 		bool                                 cameraOwned{ false };
@@ -121,8 +124,6 @@ namespace VE
 		RE::NiPointer<RE::Actor>             introFocus{};
 
 		RE::BGSKeyword*                      humanoidKeyword{ nullptr };
-		float                                danceReapplyTimer{ 0.0f };
-		int                                  danceReapplyLeft{ 0 };
 
 		bool                                 spaceWasDown{ false };
 		bool                                 volPlusWasDown{ false };
@@ -139,6 +140,7 @@ namespace VE
 		void TickPhase(float a_delta, RE::Actor* a_centerActor);
 		void LoadKillmoveTable();
 		void ResolveForms();
+		[[nodiscard]] const void* CharacterInstance(RE::Actor* a_actor) const;
 		[[nodiscard]] bool IsHumanoid(RE::Actor* a_actor) const;
 		[[nodiscard]] bool HasActiveHostile(RE::Actor* a_center, float a_radius) const;
 		[[nodiscard]] std::vector<RE::NiPointer<RE::Actor>> CollectFollowers() const;
@@ -153,7 +155,7 @@ namespace VE
 		void Abort();
 		void HandleHotkeys(float a_delta);
 		void ApplyVolumeDelta(int a_step);
-		void TriggerDance();
+		void BeginDanceStage();
 		void ClearDance();
 		void IntroCamera(RE::Actor* a_target, float a_montageTime);
 		void RestoreCamera();

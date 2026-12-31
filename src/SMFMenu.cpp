@@ -187,10 +187,10 @@ namespace VE
 						if (g_api.beginChild("##ve_song_scroll", Vec2{ 0.0f, 320.0f }, false, 0)) {
 							g_api.textUnformatted(T(Str::MusicList), nullptr);
 							for (std::size_t i = 0; i < songs.size(); ++i) {
-								char num[24];
-								std::snprintf(num, sizeof(num), "%03zu. ", i + 1);
-								const std::string label = std::string(num) + songs[i].title +
-									"  " + std::to_string(songs[i].events.size()) +
+								char num[48];
+								std::snprintf(num, sizeof(num), "%03zu.  %4.0fs",
+									i + 1, songs[i].duration);
+								const std::string label = std::string(num) + "  " + songs[i].title +
 									"##ve_song_" + std::to_string(i);
 								if (g_api.selectable(label.c_str(), activeToken == songs[i].token,
 										0, Vec2{ 0.0f, 0.0f })) {

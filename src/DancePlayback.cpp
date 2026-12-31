@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "DancePlayback.h"
+#include "LDAAnimationClock.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -8,10 +9,13 @@
 namespace
 {
 	constexpr const char* kDanceStudioPlugin = "DanceStudioData.esl";
-	constexpr RE::FormID  kLdaSelectedSong = 0x800;
+	constexpr RE::FormID  kLdaSelectedSong = 0x800;     // GLOB DanceStudioSelectedSong
+	constexpr RE::FormID  kLdaParticipants = 0x802;     // FACT DanceStudioParticipants
 	constexpr const char* kDanceTokenGlobal = "DanceStudioSelectedSong";
+	constexpr const char* kParticipantsFaction = "DanceStudioParticipants";
 	constexpr const char* kDanceResetEvent = "IdleForceDefaultState";
-	constexpr float       kReapplyInterval = 0.30f;
+	constexpr float       kRetryInterval = 1.0f;        // upstream: retryIdle after 1s without clips
+	constexpr int         kMaxRetries = 3;
 }
 
 namespace VE
@@ -25,120 +29,128 @@ namespace VE
 	void DancePlayback::ResolveForms()
 	{
 		auto* dh = RE::TESDataHandler::GetSingleton();
-		danceTokenGlobal = dh
+		songGlobal = dh
 			? dh->LookupForm<RE::TESGlobal>(kLdaSelectedSong, kDanceStudioPlugin)
 			: nullptr;
-		if (!danceTokenGlobal) {
-			danceTokenGlobal = RE::TESForm::LookupByEditorID<RE::TESGlobal>(kDanceTokenGlobal);
+		faction = dh
+			? dh->LookupForm<RE::TESFaction>(kLdaParticipants, kDanceStudioPlugin)
+			: nullptr;
+		if (!songGlobal) {
+			songGlobal = RE::TESForm::LookupByEditorID<RE::TESGlobal>(kDanceTokenGlobal);
 		}
-		spdlog::info("[VictoryEncore] dance playback bridge: oarToken={}",
-			danceTokenGlobal != nullptr);
+		if (!faction) {
+			faction = RE::TESForm::LookupByEditorID<RE::TESFaction>(kParticipantsFaction);
+		}
+		spdlog::info("[VictoryEncore] dance session bridge: tokenGlobal={} participantsFaction={}",
+			songGlobal != nullptr, faction != nullptr);
 	}
 
-	void DancePlayback::SetOarBridge(bool a_on, int a_token)
+	void DancePlayback::SetToken(int a_token)
 	{
-		if (danceTokenGlobal) {
-			danceTokenGlobal->value = static_cast<float>(a_on ? a_token : 0);
+		if (songGlobal) {
+			songGlobal->value = static_cast<float>(a_token);
 		}
 	}
 
-	void DancePlayback::Fire()
+	void DancePlayback::KickIdle(RE::Actor* a_actor)
 	{
-		if (!activeEntry || activeEntry->event.empty()) {
-			return;
+		if (!a_actor || a_actor->IsDead()) return;
+		// OAR caches condition results per actor; clearing is required before
+		// IdleForceDefaultState so the DS_* submod is (re)evaluated.
+		if (auto* oar = LDAAnimationClock::Get().OARApi()) {
+			oar->ClearConditionStateData(a_actor);
 		}
-		const RE::BSFixedString event(activeEntry->event.c_str());
-		for (auto& handle : performers) {
-			if (auto* actor = handle.get(); actor && !actor->IsDead()) {
-				actor->NotifyAnimationGraph(event);
-			}
-		}
+		a_actor->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
 	}
 
-	void DancePlayback::Start(const std::vector<RE::NiPointer<RE::Actor>>& a_performers,
-		const DanceEntry& a_entry, float a_duration)
+	void DancePlayback::Start(const std::vector<RE::NiPointer<RE::Actor>>& a_performers, int a_token)
 	{
 		Stop();
-		if (a_entry.event.empty()) {
-			spdlog::warn("[VictoryEncore] cannot start dance: empty event for token {}", a_entry.token);
+		if (!Available()) {
+			spdlog::warn("[VictoryEncore] cannot start dance: DanceStudioData.esl forms missing");
 			return;
 		}
+		if (a_token <= 0) {
+			spdlog::warn("[VictoryEncore] cannot start dance: invalid song token {}", a_token);
+			return;
+		}
+		token = a_token;
 		active = true;
-		outro = false;
+		sawClips = false;
 		elapsed = 0.0f;
-		duration = std::max(0.0f, a_duration);
-		reapplyTimer = 0.0f;
-		bootstrapLeft = 3;  // Re-send the event briefly so a busy graph picks it up.
-		activeEntry = &a_entry;
+		retryTimer = 0.0f;
+		retriesLeft = kMaxRetries;
 		for (const auto& handle : a_performers) {
 			if (handle.get()) {
 				performers.push_back(handle);
 			}
 		}
-		SetOarBridge(true, a_entry.token);
-		Fire();
-		spdlog::info("[VictoryEncore] DANCE PLAYBACK START: event={} '{}' clip={} "
-		             "duration={:.2f}s performers={} acyclic={}",
-			a_entry.event, a_entry.title, a_entry.hkx, duration, performers.size(),
-			a_entry.acyclic);
+		SetToken(token);
+		for (auto& handle : performers) {
+			auto* actor = handle.get();
+			if (!actor || actor->IsDead()) continue;
+			// DS_* conditions are IsInFaction(DanceStudioParticipants) &&
+			// DanceStudioSelectedSong == token; both must hold before the idle
+			// replacement fires.
+			if (faction && !actor->IsInFaction(faction)) {
+				actor->AddToFaction(faction, 1);
+			}
+			KickIdle(actor);
+		}
+		spdlog::info("[VictoryEncore] OAR DANCE START: token={} performers={} retries armed", token, performers.size());
 	}
 
 	void DancePlayback::Update(float a_delta)
 	{
-		if (!active) {
-			return;
-		}
+		if (!active) return;
 		elapsed += a_delta;
-		if (elapsed >= duration) {
-			Stop();
-			return;
-		}
-		if (outro || bootstrapLeft <= 0) {
-			return;  // Do not re-send after bootstrap; that would restart the clip.
-		}
-		reapplyTimer += a_delta;
-		if (reapplyTimer >= kReapplyInterval) {
-			reapplyTimer = 0.0f;
-			--bootstrapLeft;
-			Fire();
-		}
-	}
-
-	void DancePlayback::OnSection(MusicSectionType a_section)
-	{
-		if (!active) {
-			return;
-		}
-		if (a_section == MusicSectionType::kChorus) {
-			Fire();  // Re-sync the dance to the chorus downbeat.
-		} else if (a_section == MusicSectionType::kOutro) {
-			outro = true;
+		retryTimer += a_delta;
+		if (elapsed < 1.0f || retryTimer < kRetryInterval) return;
+		retryTimer = 0.0f;
+		if (!sawClips) {
+			// Upstream: if no dance clips were generated ~1s after the kick,
+			// re-send ClearConditionStateData + IdleForceDefaultState so the
+			// replacement takes hold on a busy/interrupted graph.
+			if (LDAAnimationClock::Get().ClockedCount() > 0) {
+				sawClips = true;
+				spdlog::info("[VictoryEncore] OAR dance clips generated for token {}", token);
+				return;
+			}
+			if (retriesLeft <= 0) {
+				spdlog::warn("[VictoryEncore] OAR dance never generated (token={}); "
+				             "check Open Animation Replacer and DanceStudioData.esl", token);
+				return;
+			}
+			--retriesLeft;
+			spdlog::info("[VictoryEncore] OAR dance kick retry {}/{} (token={})",
+				kMaxRetries - retriesLeft, kMaxRetries, token);
+			for (auto& handle : performers) {
+				KickIdle(handle.get());
+			}
 		}
 	}
 
 	void DancePlayback::Stop()
 	{
-		if (!active && performers.empty()) {
-			return;
-		}
-		SetOarBridge(false, 0);
-		const RE::BSFixedString reset(kDanceResetEvent);
+		if (!active && performers.empty()) return;
+		SetToken(0);
 		int resetCount = 0;
 		for (auto& handle : performers) {
-			if (auto* actor = handle.get(); actor && !actor->IsDead()) {
-				actor->NotifyAnimationGraph(reset);
-				++resetCount;
-			}
+			auto* actor = handle.get();
+			if (!actor || actor->IsDead()) continue;
+			KickIdle(actor);
+			++resetCount;
 		}
-		spdlog::info("[VictoryEncore] DANCE PLAYBACK STOP: token={} actorsReset={}",
-			ActiveToken(), resetCount);
+		// CLib v3.6.0 has no RemoveFromFaction; leaving dancers in the data-only
+		// faction is safe because every DS_* condition also requires
+		// DanceStudioSelectedSong == token, which is now 0.
+		spdlog::info("[VictoryEncore] OAR DANCE STOP: token={} actorsReset={}", token, resetCount);
 		active = false;
-		outro = false;
-		activeEntry = nullptr;
+		sawClips = false;
+		token = 0;
 		elapsed = 0.0f;
-		duration = 0.0f;
-		reapplyTimer = 0.0f;
-		bootstrapLeft = 0;
+		retryTimer = 0.0f;
+		retriesLeft = 0;
 		performers.clear();
 	}
 }

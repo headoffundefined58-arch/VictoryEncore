@@ -24,6 +24,13 @@ namespace VE
 		void Stop();
 		[[nodiscard]] bool Active() const noexcept;
 
+		// Number of dance clips clocked since the last Start() — the "did the
+		// replacement actually take hold" signal used by DancePlayback's retry.
+		[[nodiscard]] std::uint32_t ClockedCount() const noexcept;
+
+		// Lazily resolves and returns the OAR Animations API (may be null).
+		[[nodiscard]] OAR_API::Animations::IAnimationsInterface* OARApi();
+
 	private:
 		LDAAnimationClock() = default;
 		LDAAnimationClock(const LDAAnimationClock&) = delete;

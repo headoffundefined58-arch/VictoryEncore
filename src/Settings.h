@@ -26,9 +26,9 @@ namespace VE
 		std::vector<std::string> dancePartners{};
 		std::string              menuLanguage{};
 		int                      musicVolumePct{ 85 }; // 0..100, step 5 via numpad +/- (hidden from menu)
-		int                      danceToken{ 0 };      // 0 = random Goroshi song
+		int                      danceToken{ 0 };      // 0 = random LDA:R song
 
-		// Goroshi troupe / stage settings (SMF menu).
+		// Troupe / stage settings (SMF menu).
 		int                                         maxDancers{ 5 };
 		bool                                        unequipWeapons{ true };
 		bool                                        unequipShield{ true };
