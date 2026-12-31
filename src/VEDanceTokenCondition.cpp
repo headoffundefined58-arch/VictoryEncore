@@ -7,8 +7,8 @@ namespace VE
 {
 	VEDanceTokenCondition::VEDanceTokenCondition()
 	{
-		tokenComponent = static_cast<OAR_API::Conditions::INumericConditionComponent*>(
-			AddBaseComponent(OAR_API::Conditions::ConditionComponentType::kNumeric, "Token"));
+		tokenComponent = static_cast<Conditions::INumericConditionComponent*>(
+			AddBaseComponent(Conditions::ConditionComponentType::kNumeric, "Token"));
 	}
 
 	bool VEDanceTokenCondition::DanceTriggerMatches(const RE::TESObjectREFR* a_refr) const
