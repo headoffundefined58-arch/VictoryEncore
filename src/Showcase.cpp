@@ -956,7 +956,7 @@ namespace VE
 		const float angle = a_montageTime * 0.30f + 0.8f;
 		const RE::NiPoint3 worldPos{ focus.x + std::cos(angle) * 175.0f,
 			focus.y + std::sin(angle) * 175.0f, focus.z + 45.0f };
-		LDACameraController::ApplyPose(worldPos, focus - worldPos, 65.0f);
+		LDACameraController::Get().ApplyPose(worldPos, focus - worldPos, 65.0f);
 		cam->cameraTarget = a_target->GetHandle();
 		cameraOwned = true;
 	}

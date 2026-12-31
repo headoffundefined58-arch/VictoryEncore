@@ -34,7 +34,7 @@ namespace VE
 
 		// Publishes the pose consumed by the FreeCameraState Get* hooks.
 		// Begins ownership automatically if not owned yet.
-		static void ApplyPose(const RE::NiPoint3& a_worldPos,
+		void ApplyPose(const RE::NiPoint3& a_worldPos,
 			const RE::NiPoint3& a_forward, float a_fov);
 
 	private:
