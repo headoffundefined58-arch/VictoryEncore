@@ -6,10 +6,12 @@
 
 namespace VE
 {
-	// Plays the authored LDA:R camera track, with WASD manual camera offsets
-	// and automatic return to the default track after an idle timeout.
-	// When a song has no camera track, falls back to a smooth idle-camera
-	// orbit (replacing the vanilla selfie camera) with the same manual control.
+	// LDA:R camera ownership model (replicated from Lets-Dance-Again-Reprise
+	// runtime/plugin.cpp): while we own the camera the PlayerCamera is switched
+	// to the FreeCameraState, and FreeCameraState's GetRotation/GetTranslation
+	// vtable slots (4/5) are overridden to return our authored pose. The engine
+	// reads the pose from us every frame — nothing else recomputes it, so
+	// there is no tug-of-war with the third-person state.
 	class LDACameraController
 	{
 	public:
@@ -23,9 +25,16 @@ namespace VE
 		[[nodiscard]] bool IsActive() const noexcept { return active; }
 		[[nodiscard]] bool IsManual() const noexcept { return manual; }
 
-		// Writes a world-space camera position and look direction through the
-		// third-person state after the engine's own camera update.
-		static void ApplyPose(RE::Actor* a_focus, const RE::NiPoint3& a_worldPos,
+		// --- Camera ownership (also used by the montage intro camera) ---
+		// Installs the FreeCameraState hooks, saves the player's camera mode,
+		// and switches the PlayerCamera to free camera. Idempotent.
+		static bool BeginOwnership();
+		// Releases ownership: restores the saved camera mode, FOV and target.
+		static void EndOwnership();
+
+		// Publishes the pose consumed by the FreeCameraState Get* hooks.
+		// Begins ownership automatically if not owned yet.
+		static void ApplyPose(const RE::NiPoint3& a_worldPos,
 			const RE::NiPoint3& a_forward, float a_fov);
 
 	private:
@@ -46,12 +55,6 @@ namespace VE
 		bool          active{ false };
 		bool          manual{ false };
 		bool          returning{ false };
-		bool          saved{ false };
-		bool          savedFirstPerson{ false };
-		float         savedFOV{ 0.0f };
-		RE::ActorHandle savedTarget{};
-		RE::NiPoint3  savedTranslation{};
-		RE::NiQuaternion savedRotation{};
 
 		void Restore();
 	};

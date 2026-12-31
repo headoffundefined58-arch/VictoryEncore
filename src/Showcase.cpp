@@ -9,10 +9,8 @@
 #include "LDACamera.h"
 #include "Platform.h"
 #include "ReplayPlanner.h"
+#include "SessionInputGate.h"
 #include "SMFMenu.h"
-
-#include "RE/C/ControlMap.h"
-#include "RE/U/UserEvents.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -647,6 +645,9 @@ namespace VE
 		}
 		AddStagePerformers(performers);
 		ApplyStageOptions();
+		// Gate input for the whole show (montage + dance), matching the
+		// LDA:R session policy where camera ownership implies input gating.
+		LockControls();
 
 		const bool playing = danceMode == DanceMode::kGoroshi
 			? GoroshiAudio::Get().Play(cfg.VolumeRatio())
@@ -817,31 +818,22 @@ namespace VE
 
 	void Showcase::LockControls()
 	{
-		auto* cm = RE::ControlMap::GetSingleton();
-		if (!cm || controlsLocked) return;
-		using UEFlag = RE::UserEvents::USER_EVENT_FLAG;
-		cm->ToggleControls(UEFlag::kMovement, false);
-		cm->ToggleControls(UEFlag::kSneaking, false);
-		cm->ToggleControls(UEFlag::kActivate, false);
-		cm->ToggleControls(UEFlag::kFighting, false);
-		cm->ToggleControls(UEFlag::kPOVSwitch, false);
+		if (controlsLocked) return;
+		// LDA:R session input policy: gate the PlayerControls sink, never
+		// touch ControlMap (mutating it mid-dispatch crashes other sinks).
+		auto& gate = SessionInputGate::Get();
+		if (!gate.Install()) return;
+		gate.SetOwned(true);
 		controlsLocked = true;
-		spdlog::info("[VictoryEncore] player controls locked for showcase");
+		spdlog::info("[VictoryEncore] player input gated for showcase (LDA:R policy)");
 	}
 
 	void Showcase::UnlockControls()
 	{
 		if (!controlsLocked) return;
-		auto* cm = RE::ControlMap::GetSingleton();
+		SessionInputGate::Get().SetOwned(false);
 		controlsLocked = false;
-		if (!cm) return;
-		using UEFlag = RE::UserEvents::USER_EVENT_FLAG;
-		cm->ToggleControls(UEFlag::kMovement, true);
-		cm->ToggleControls(UEFlag::kSneaking, true);
-		cm->ToggleControls(UEFlag::kActivate, true);
-		cm->ToggleControls(UEFlag::kFighting, true);
-		cm->ToggleControls(UEFlag::kPOVSwitch, true);
-		spdlog::info("[VictoryEncore] player controls restored");
+		spdlog::info("[VictoryEncore] player input restored");
 	}
 
 	void Showcase::TriggerGoroshiDance()
@@ -914,24 +906,12 @@ namespace VE
 	{
 		auto* cam = RE::PlayerCamera::GetSingleton();
 		if (!cam || !a_target) return;
-		if (!cameraSaved) {
-			cameraSaved = true;
-			savedFirstPerson = cam->IsInFirstPerson();
-			savedWorldFOV = cam->worldFOV;
-			savedCameraTarget = cam->cameraTarget;
-			if (auto* state = cam->currentState.get();
-				state && state->id == RE::CameraState::kThirdPerson) {
-				auto* tps = static_cast<RE::ThirdPersonState*>(state);
-				savedTranslation = tps->translation;
-				savedRotation = tps->rotation;
-			}
-		}
 		const auto base = a_target->GetPosition();
 		const RE::NiPoint3 focus{ base.x, base.y, base.z + 105.0f };
 		const float angle = a_montageTime * 0.30f + 0.8f;
 		const RE::NiPoint3 worldPos{ focus.x + std::cos(angle) * 175.0f,
 			focus.y + std::sin(angle) * 175.0f, focus.z + 45.0f };
-		LDACameraController::ApplyPose(a_target, worldPos, focus - worldPos, 65.0f);
+		LDACameraController::ApplyPose(worldPos, focus - worldPos, 65.0f);
 		cam->cameraTarget = a_target->GetHandle();
 		cameraOwned = true;
 	}
@@ -969,23 +949,7 @@ namespace VE
 
 	void Showcase::RestoreCamera()
 	{
-		if (!cameraSaved) {
-			cameraOwned = false;
-			return;
-		}
-		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
-			cam->worldFOV = savedWorldFOV;
-			cam->cameraTarget = savedCameraTarget;
-			if (auto* state = cam->currentState.get();
-				state && state->id == RE::CameraState::kThirdPerson) {
-				auto* tps = static_cast<RE::ThirdPersonState*>(state);
-				tps->translation = savedTranslation;
-				tps->rotation = savedRotation;
-				tps->currentYaw = std::atan2(savedRotation.y, savedRotation.w) * 2.0f;
-				tps->targetYaw = tps->currentYaw;
-			}
-			if (savedFirstPerson) cam->ForceFirstPerson();
-		}
+		LDACameraController::EndOwnership();
 		cameraSaved = false;
 		cameraOwned = false;
 	}

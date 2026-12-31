@@ -4,13 +4,39 @@
 #include "Platform.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <mutex>
 
 namespace
 {
 	constexpr float kPi = 3.14159265358979323846f;
 	constexpr float kDegToRad = kPi / 180.0f;
 	constexpr float kManualSpeed = 260.0f; // units / second
+
+	// LDA:R: FreeCameraState vtable slots 4 (GetRotation) and 5
+	// (GetTranslation) are overridden while the session owns the camera.
+	constexpr std::size_t kRotationSlot = 4;
+	constexpr std::size_t kTranslationSlot = 5;
+
+	using GetRotFn = void (*)(RE::TESCameraState*, RE::NiQuaternion&);
+	using GetTrnFn = void (*)(RE::TESCameraState*, RE::NiPoint3&);
+
+	std::atomic<bool> g_hooksInstalled{ false };
+	std::atomic<bool> g_owned{ false };
+	GetRotFn g_originalRotation{ nullptr };
+	GetTrnFn g_originalTranslation{ nullptr };
+
+	std::mutex g_poseLock{};
+	RE::NiPoint3     g_posePos{};
+	RE::NiQuaternion g_poseRot{};
+	bool             g_poseValid{ false };
+
+	bool g_saved{ false };
+	bool g_wasFreeCam{ false };
+	bool g_savedFirstPerson{ false };
+	float g_savedFOV{ 0.0f };
+	RE::ActorHandle g_savedTarget{};
 
 	RE::NiPoint3 QuatRotate(const std::array<float, 4>& q, const RE::NiPoint3& v)
 	{
@@ -51,19 +77,19 @@ namespace
 			q.z = (m10 - m01) / s;
 		} else if (m00 > m11 && m00 > m22) {
 			const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
-			q.w = (m21 - m12) / s;
+			q.w = 0.5f * s;
 			q.x = 0.25f * s;
 			q.y = (m01 + m10) / s;
 			q.z = (m02 + m20) / s;
 		} else if (m11 > m22) {
 			const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
-			q.w = (m02 - m20) / s;
+			q.w = 0.5f * s;
 			q.x = (m01 + m10) / s;
 			q.y = 0.25f * s;
 			q.z = (m12 + m21) / s;
 		} else {
 			const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
-			q.w = (m10 - m01) / s;
+			q.w = 0.5f * s;
 			q.x = (m02 + m20) / s;
 			q.y = (m12 + m21) / s;
 			q.z = 0.25f * s;
@@ -73,6 +99,82 @@ namespace
 			q.w /= len; q.x /= len; q.y /= len; q.z /= len;
 		}
 		return q;
+	}
+
+	bool Executable(std::uintptr_t a_address) noexcept
+	{
+		MEMORY_BASIC_INFORMATION info{};
+		return a_address && ::VirtualQuery(reinterpret_cast<const void*>(a_address), &info, sizeof(info)) &&
+			info.State == MEM_COMMIT &&
+			!(info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) &&
+			(info.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
+	}
+
+	RE::FreeCameraState* FreeState()
+	{
+		auto* cam = RE::PlayerCamera::GetSingleton();
+		if (!cam) return nullptr;
+		auto* state = cam->cameraStates[RE::CameraStates::kFree].get();
+		return state && state->id == RE::CameraStates::kFree
+			? static_cast<RE::FreeCameraState*>(state)
+			: nullptr;
+	}
+
+	void CameraRotationThunk(RE::TESCameraState* a_state, RE::NiQuaternion& a_out)
+	{
+		if (g_owned.load(std::memory_order_acquire)) {
+			std::scoped_lock lock(g_poseLock);
+			if (g_poseValid) {
+				a_out = g_poseRot;
+				return;
+			}
+		}
+		if (g_originalRotation) g_originalRotation(a_state, a_out);
+	}
+
+	void CameraTranslationThunk(RE::TESCameraState* a_state, RE::NiPoint3& a_out)
+	{
+		if (g_owned.load(std::memory_order_acquire)) {
+			std::scoped_lock lock(g_poseLock);
+			if (g_poseValid) {
+				a_out = g_posePos;
+				return;
+			}
+		}
+		if (g_originalTranslation) g_originalTranslation(a_state, a_out);
+	}
+
+	bool InstallHooks()
+	{
+		if (g_hooksInstalled.load(std::memory_order_acquire)) return true;
+		auto* state = FreeState();
+		if (!state) return false; // retried on the next ApplyPose
+
+		auto** vtable = *reinterpret_cast<void***>(state);
+		if (!vtable) return false;
+		void* originals[2] = { vtable[kRotationSlot], vtable[kTranslationSlot] };
+		for (const void* fn : originals) {
+			if (!Executable(reinterpret_cast<std::uintptr_t>(fn))) {
+				spdlog::error("[VictoryEncore] FreeCameraState vtable slot not executable");
+				return false;
+			}
+		}
+		void* ignored = nullptr;
+		if (!Platform::PatchSlot(&vtable[kRotationSlot],
+				reinterpret_cast<void*>(&CameraRotationThunk), ignored)) {
+			return false;
+		}
+		if (!Platform::PatchSlot(&vtable[kTranslationSlot],
+				reinterpret_cast<void*>(&CameraTranslationThunk), ignored)) {
+			Platform::PatchSlot(&vtable[kRotationSlot], originals[0], ignored);
+			return false;
+		}
+		g_originalRotation = reinterpret_cast<GetRotFn>(originals[0]);
+		g_originalTranslation = reinterpret_cast<GetTrnFn>(originals[1]);
+		g_hooksInstalled.store(true, std::memory_order_release);
+		spdlog::info("[VictoryEncore] FreeCameraState ownership hooks installed (slots {}/{})",
+			kRotationSlot, kTranslationSlot);
+		return true;
 	}
 }
 
@@ -84,79 +186,73 @@ namespace VE
 		return instance;
 	}
 
-	void LDACameraController::ApplyPose(RE::Actor* a_focus,
-		const RE::NiPoint3& a_worldPos, const RE::NiPoint3& a_forward, float a_fov)
+	bool LDACameraController::BeginOwnership()
 	{
+		if (g_owned.load(std::memory_order_acquire)) return true;
 		auto* cam = RE::PlayerCamera::GetSingleton();
-		if (!cam || !a_focus) {
-			return;
+		if (!cam) return false;
+		if (!InstallHooks()) return false;
+
+		if (!g_saved) {
+			g_saved = true;
+			g_wasFreeCam = cam->IsInFreeCameraMode();
+			g_savedFirstPerson = cam->IsInFirstPerson();
+			g_savedFOV = cam->worldFOV;
+			g_savedTarget = cam->cameraTarget;
 		}
-		auto* state = cam->currentState.get();
-		if (!state || state->id != RE::CameraState::kThirdPerson) {
+		if (!g_wasFreeCam) {
 			cam->ForceThirdPerson();
-			state = cam->currentState.get();
+			cam->ToggleFreeCameraMode(false);
 		}
-		auto* tps = state ? static_cast<RE::ThirdPersonState*>(state) : nullptr;
-		if (!tps) {
-			return;
-		}
-		const auto base = a_focus->GetPosition();
-		const RE::NiPoint3 focus{ base.x, base.y, base.z + 105.0f };
-		tps->translation = a_worldPos - focus;
-		tps->rotation = QuatFromForwardUp(a_forward, { 0.0f, 0.0f, 1.0f });
-		const float yaw = std::atan2(a_forward.y, a_forward.x);
-		tps->currentYaw = yaw;
-		tps->targetYaw = yaw;
-		if (a_fov > 10.0f && a_fov < 130.0f) {
-			cam->worldFOV = a_fov;
-		}
+		g_owned.store(true, std::memory_order_release);
+		spdlog::info("[VictoryEncore] camera ownership taken (free camera, LDA:R model)");
+		return true;
 	}
 
-	void LDACameraController::Restore()
+	void LDACameraController::EndOwnership()
 	{
-		if (!saved) {
-			return;
+		const bool owned = g_owned.exchange(false, std::memory_order_acq_rel);
+		if (!owned && !g_saved) return;
+		{
+			std::scoped_lock lock(g_poseLock);
+			g_poseValid = false;
 		}
 		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
-			cam->worldFOV = savedFOV;
-			cam->cameraTarget = savedTarget;
-			if (auto* state = cam->currentState.get();
-				state && state->id == RE::CameraState::kThirdPerson) {
-				auto* tps = static_cast<RE::ThirdPersonState*>(state);
-				tps->translation = savedTranslation;
-				tps->rotation = savedRotation;
-				tps->currentYaw = std::atan2(savedRotation.y, savedRotation.w) * 2.0f;
-				tps->targetYaw = tps->currentYaw;
+			cam->worldFOV = g_savedFOV;
+			if (!g_wasFreeCam) {
+				cam->ToggleFreeCameraMode(false); // leave free camera
 			}
-			if (savedFirstPerson) {
-				cam->ForceFirstPerson();
+			cam->cameraTarget = g_savedTarget;
+			if (g_savedFirstPerson) cam->ForceFirstPerson();
+		}
+		g_saved = false;
+		spdlog::info("[VictoryEncore] camera ownership released");
+	}
+
+	void LDACameraController::ApplyPose(const RE::NiPoint3& a_worldPos,
+		const RE::NiPoint3& a_forward, float a_fov)
+	{
+		if (!g_owned.load(std::memory_order_acquire)) {
+			if (!BeginOwnership()) return;
+		}
+		{
+			std::scoped_lock lock(g_poseLock);
+			g_posePos = a_worldPos;
+			g_poseRot = QuatFromForwardUp(a_forward, { 0.0f, 0.0f, 1.0f });
+			g_poseValid = true;
+		}
+		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
+			if (a_fov > 10.0f && a_fov < 130.0f) {
+				cam->worldFOV = a_fov;
 			}
 		}
-		saved = false;
 	}
 
 	void LDACameraController::Start(const CameraTrack* a_track, RE::Actor* a_dancer,
 		float a_idleTimeout, float a_orbitSpeed)
 	{
-		Stop();
 		if (!a_dancer) {
 			return;
-		}
-		auto* cam = RE::PlayerCamera::GetSingleton();
-		if (!cam) {
-			return;
-		}
-		if (!saved) {
-			saved = true;
-			savedFirstPerson = cam->IsInFirstPerson();
-			savedFOV = cam->worldFOV;
-			savedTarget = cam->cameraTarget;
-			if (auto* state = cam->currentState.get();
-				state && state->id == RE::CameraState::kThirdPerson) {
-				auto* tps = static_cast<RE::ThirdPersonState*>(state);
-				savedTranslation = tps->translation;
-				savedRotation = tps->rotation;
-			}
 		}
 		track = a_track;
 		dancer = RE::NiPointer<RE::Actor>{ a_dancer };
@@ -170,8 +266,8 @@ namespace VE
 		manual = false;
 		returning = false;
 		active = true;
-		cam->cameraTarget = a_dancer->GetHandle();
-		cam->ForceThirdPerson();
+		// Ownership is taken here / by the first ApplyPose from Update().
+		BeginOwnership();
 		spdlog::info("[VictoryEncore] LDA camera started: track={} ({} samples), idleTimeout={:.1f}s",
 			track && track->Valid(), track ? track->samples.size() : 0, idleTimeout);
 	}
@@ -260,7 +356,7 @@ namespace VE
 			lastForward = forward;
 		}
 		worldPos = worldPos + manualOffset;
-		ApplyPose(center, worldPos, forward, fov);
+		ApplyPose(worldPos, forward, fov);
 	}
 
 	void LDACameraController::Stop()
@@ -273,5 +369,10 @@ namespace VE
 		returning = false;
 		manualOffset = { 0.0f, 0.0f, 0.0f };
 		idleTimer = 0.0f;
+	}
+
+	void LDACameraController::Restore()
+	{
+		EndOwnership();
 	}
 }
