@@ -160,6 +160,9 @@ namespace VE
 
 		bool                                 spaceWasDown{ false };
 		bool                                 controlsLocked{ false };
+		bool                                 previewKeyWasDown{ false };
+		bool                                 previewNextWasDown{ false };
+		bool                                 previewPrevWasDown{ false };
 		bool                                 volPlusWasDown{ false };
 		bool                                 volMinusWasDown{ false };
 		float                                volumeHoldTimer{ 0.0f };
@@ -189,6 +192,7 @@ namespace VE
 		void StartFadeOut();
 		void Abort();
 		void HandleHotkeys(float a_delta);
+		void HandleHotkeyPreview();
 		void ApplyVolumeDelta(int a_step);
 		void BeginDanceStage();
 		void ClearDance();

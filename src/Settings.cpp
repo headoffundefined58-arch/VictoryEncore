@@ -201,6 +201,9 @@ namespace VE
 		s.useCustomMusic = GetBool(map, "busecustommusic", false);
 		s.customMusicFile = GetStr(map, "custommusicfile", "");
 		s.detectSongIntro = GetBool(map, "bdetectsongintro", true);
+		s.previewHotkey = GetInt(map, "previewhotkey", 0x2D);
+		s.previewNextHotkey = GetInt(map, "previewnexthotkey", 0x27);
+		s.previewPrevHotkey = GetInt(map, "previewprevhotkey", 0x25);
 		s.enemySearchRadius = GetFloat(map, "enemysearchradius", 12000.0f);
 		s.minKills = GetInt(map, "minkills", 1);
 		s.killSegmentDuration = GetFloat(map, "killsegmentduration", 2.2f);
@@ -251,6 +254,9 @@ namespace VE
 			{ "busecustommusic", s.useCustomMusic ? "1" : "0" },
 			{ "custommusicfile", s.customMusicFile },
 			{ "bdetectsongintro", s.detectSongIntro ? "1" : "0" },
+			{ "previewhotkey", std::to_string(s.previewHotkey) },
+			{ "previewnexthotkey", std::to_string(s.previewNextHotkey) },
+			{ "previewprevhotkey", std::to_string(s.previewPrevHotkey) },
 			{ "maxdancers", std::to_string(s.maxDancers) },
 			{ "bunequipweapons", s.unequipWeapons ? "1" : "0" },
 			{ "bunequipshield", s.unequipShield ? "1" : "0" },

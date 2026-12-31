@@ -38,6 +38,13 @@ namespace VE
 		// replay to it; fall back to introReplaySeconds when not detected.
 		bool                     detectSongIntro{ true };
 
+		// Standalone preview hotkeys (INI, LDA:R-style; Windows VK codes,
+		// 0 = disabled). Insert toggles preview; Left/Right switch dances
+		// while previewing.
+		int                      previewHotkey{ 0x2D };      // Insert
+		int                      previewNextHotkey{ 0x27 };  // Right arrow
+		int                      previewPrevHotkey{ 0x25 };  // Left arrow
+
 		// Troupe / stage settings (SMF menu).
 		int                                         maxDancers{ 5 };
 		bool                                        unequipWeapons{ true };

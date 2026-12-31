@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <random>
 #include <string>
 #include <string_view>
 
@@ -1011,8 +1012,62 @@ namespace VE
 		spdlog::info("[VictoryEncore] volume {}%", cfg.musicVolumePct);
 	}
 
+	// LDA:R-style standalone preview: hotkeys work without any menu.
+	// Insert toggles preview; Left/Right switch dances while previewing.
+	void Showcase::HandleHotkeyPreview()
+	{
+		const auto& cfg = Settings::Get();
+
+		if (cfg.previewHotkey > 0) {
+			const bool down = Platform::IsKeyDown(cfg.previewHotkey);
+			if (down && !previewKeyWasDown) {
+				if (previewMode) {
+					StopPreview();
+				} else if (phase == Phase::kIdle) {
+					int token = cfg.danceToken;
+					if ((token <= 0 || ByTokenTitle(token).empty()) && !songView.empty()) {
+						static std::mt19937 rng{ std::random_device{}() };
+						std::uniform_int_distribution<std::size_t> pick(0, songView.size() - 1);
+						token = songView[pick(rng)].token;
+					}
+					if (token > 0) {
+						PreviewSong(token);
+						const std::string text = ByTokenTitle(token);
+						if (!text.empty()) RE::DebugNotification(text.c_str());
+					}
+				}
+			}
+			previewKeyWasDown = down;
+		}
+
+		if (previewMode && !songView.empty()) {
+			const bool next = cfg.previewNextHotkey > 0 && Platform::IsKeyDown(cfg.previewNextHotkey);
+			const bool prev = cfg.previewPrevHotkey > 0 && Platform::IsKeyDown(cfg.previewPrevHotkey);
+			if ((next && !previewNextWasDown) || (prev && !previewPrevWasDown)) {
+				std::size_t index = 0;
+				for (std::size_t i = 0; i < songView.size(); ++i) {
+					if (songView[i].token == previewToken) { index = i; break; }
+				}
+				const auto step = next ? 1 : songView.size() - 1;
+				const auto target = (index + step) % songView.size();
+				const int token = songView[target].token;
+				if (token != previewToken) {
+					PreviewSong(token);
+					const std::string text = ByTokenTitle(token);
+					if (!text.empty()) RE::DebugNotification(text.c_str());
+				}
+			}
+			previewNextWasDown = next;
+			previewPrevWasDown = prev;
+		} else {
+			previewNextWasDown = false;
+			previewPrevWasDown = false;
+		}
+	}
+
 	void Showcase::HandleHotkeys(float a_delta)
 	{
+		HandleHotkeyPreview();
 		if (phase == Phase::kIdle && !previewMode) {
 			spaceWasDown = Platform::IsKeyDown(VK_SPACE);
 			volPlusWasDown = Platform::IsKeyDown(VK_ADD);
