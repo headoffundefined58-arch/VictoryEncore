@@ -827,6 +827,19 @@ namespace VE
 		return nullptr;
 	}
 
+	// LDA:R actor management model: the camera and choreography revolve around
+	// the dancer that was actually placed on stage (formation slot 1 / first
+	// stage performer), not the abstract winner reference.
+	RE::Actor* Showcase::DanceCameraTarget()
+	{
+		for (const auto& handle : stagePerformers) {
+			if (auto* actor = handle.get(); actor && !actor->IsDead()) {
+				return actor;
+			}
+		}
+		return winner.get();
+	}
+
 	void Showcase::BeginDanceStage()
 	{
 		if (!currentSong) return;
@@ -834,7 +847,7 @@ namespace VE
 		if (danceMode == DanceMode::kGoroshi) {
 			// Classic FNIS route: ldaNNN graph events drive the full authored
 			// choreography from the working mod; no OAR session is involved.
-			LDACameraController::Get().Start(&emptyCameraTrack, winner.get());
+			LDACameraController::Get().Start(&emptyCameraTrack, DanceCameraTarget());
 			TriggerGoroshiDance();
 			return;
 		}
@@ -853,7 +866,7 @@ namespace VE
 		DancePlayback::Get().Start(stagePerformers, currentSong->token);
 		LDACameraController::Get().Start(
 			currentCameraTrack.Valid() ? &currentCameraTrack : &emptyCameraTrack,
-			winner.get());
+			DanceCameraTarget());
 		if (currentFacialTrack.Valid()) {
 			LDAFacialController::Get().Start(&currentFacialTrack);
 		} else {
@@ -1010,33 +1023,10 @@ namespace VE
 		spdlog::info("[VictoryEncore] volume {}%", cfg.musicVolumePct);
 	}
 
-	// LDA:R-style standalone hotkeys, two separate entries:
-	//   Insert (dancestarthotkey) -> start/stop the victory dance showcase;
-	//   P      (previewtogglehotkey) -> toggle the dance *preview* only.
-	// Preview must never be tied to the dance-start key.
-	void Showcase::HandleHotkeyDanceStart()
-	{
-		const auto& cfg = Settings::Get();
-		if (cfg.danceStartHotkey <= 0) return;
-		const bool down = Platform::IsKeyDown(cfg.danceStartHotkey);
-		if (down && !danceStartKeyWasDown) {
-			if (previewMode) {
-				// Leaving preview: stop it first, the dance starts next press.
-				StopPreview();
-			} else if (phase == Phase::kIdle) {
-				if (auto* player = RE::PlayerCharacter::GetSingleton(); player && !player->IsDead()) {
-					spdlog::info("[VictoryEncore] hotkey: starting victory dance");
-					StartShowcase(player, false);
-				}
-			} else {
-				// Already dancing: the same key ends the show.
-				spdlog::info("[VictoryEncore] hotkey: ending victory dance");
-				StartFadeOut();
-			}
-		}
-		danceStartKeyWasDown = down;
-	}
-
+	// LDA:R-style standalone preview: hotkeys work without any menu.
+	// P toggles preview; Left/Right switch dances while previewing.
+	// Gameplay-only: nothing fires before a save is loaded or while a menu
+	// pauses the game (pressing Ins/P at the main menu must do nothing).
 	void Showcase::HandleHotkeyPreview()
 	{
 		const auto& cfg = Settings::Get();
@@ -1090,7 +1080,20 @@ namespace VE
 
 	void Showcase::HandleHotkeys(float a_delta)
 	{
-		HandleHotkeyDanceStart();
+		// Gameplay-only gate: before a save is loaded (no player cell) or in
+		// any paused menu, all showcase hotkeys are inert and their edge
+		// trackers reset.
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		const bool inGame = player && player->GetParentCell() &&
+			!RE::UI::GetSingleton()->GameIsPaused();
+		if (!inGame) {
+			spaceWasDown = false;
+			danceStartKeyWasDown = false;
+			previewKeyWasDown = false;
+			previewNextWasDown = false;
+			previewPrevWasDown = false;
+			return;
+		}
 		HandleHotkeyPreview();
 		if (phase == Phase::kIdle && !previewMode) {
 			spaceWasDown = Platform::IsKeyDown(VK_SPACE);

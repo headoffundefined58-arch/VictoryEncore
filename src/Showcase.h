@@ -193,7 +193,6 @@ namespace VE
 		void StartFadeOut();
 		void Abort();
 		void HandleHotkeys(float a_delta);
-		void HandleHotkeyDanceStart();
 		void HandleHotkeyPreview();
 		void ApplyVolumeDelta(int a_step);
 		void BeginDanceStage();

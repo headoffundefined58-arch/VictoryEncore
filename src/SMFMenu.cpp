@@ -135,32 +135,11 @@ namespace VE
 				return duration<double>(steady_clock::now().time_since_epoch()).count();
 			}
 
-			// Pure text HUD: NoBackground + zero alpha, no black box.
+			// Volume feedback uses the game's own DebugNotification. The old
+			// ImGui toast HUD crashed inside SMF's render hook (null ImGui
+			// window when pressing +/- mid-dance) and is gone on purpose.
 			void __stdcall RenderVolumeToast()
 			{
-				try {
-					if (!g_api.begin || !g_api.end || !g_api.setNextWindowPos || !g_api.textUnformatted) return;
-					if (NowSeconds() > g_toastUntil.load(std::memory_order_acquire)) return;
-					float w = 1280.0f;
-					float h = 720.0f;
-					if (g_api.getIO) {
-						if (const auto* io = static_cast<const ImGuiIOView*>(g_api.getIO())) {
-							w = io->displaySize.x;
-							h = io->displaySize.y;
-						}
-					}
-					if (g_api.setNextWindowBgAlpha) g_api.setNextWindowBgAlpha(0.0f);
-					g_api.setNextWindowPos({ w * 0.5f, h * 0.5f }, kCondAlways, { 0.5f, 0.5f });
-					if (g_api.begin("##VEVolumeToast", nullptr, kToastFlags)) {
-						if (g_api.setWindowFontScale) g_api.setWindowFontScale(1.5f);
-						char buf[64];
-						std::snprintf(buf, sizeof(buf), "%s %d%%",
-							T(Str::Volume), g_toastPercent.load(std::memory_order_acquire));
-						g_api.textUnformatted(buf, nullptr);
-						g_api.end();
-					}
-				} catch (...) {
-				}
 			}
 
 			std::string FormationLabel(int a_slot)
@@ -414,9 +393,6 @@ namespace VE
 			sectionPath = std::string(I18n::T(I18n::Str::MenuTitle)) + "/" +
 				I18n::T(I18n::Str::StageSettings);
 			g_api.addSectionItem(sectionPath.c_str(), &RenderPage);
-			if (g_api.registerHud && g_api.begin && g_api.end && g_api.setNextWindowPos) {
-				g_hudId = g_api.registerHud(&RenderVolumeToast);
-			}
 			g_registered = true;
 			spdlog::info("[VictoryEncore] SMF menu registered (lang='{}' skyrim='{}' hud={})",
 				ActiveLanguageName(), SkyrimLanguage(), g_hudId);
@@ -425,8 +401,8 @@ namespace VE
 
 		void ShowVolumeToast(int a_percent)
 		{
-			g_toastPercent.store(std::clamp(a_percent, 0, 100), std::memory_order_release);
-			g_toastUntil.store(NowSeconds() + 1.6, std::memory_order_release);
+			const int pct = std::clamp(a_percent, 0, 100);
+			RE::DebugNotification(fmt::format("{} {}%", T(Str::Volume), pct).c_str());
 		}
 
 		void FlushIfDirty()
