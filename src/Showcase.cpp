@@ -1184,6 +1184,24 @@ namespace VE
 
 	void Showcase::OnFrame(float a_delta)
 	{
+		// Execute preview requests queued by the SMF menu. The menu runs in
+		// the input-dispatch chain, where control-map / camera / animation
+		// changes crash other input sinks; here (Actor::Update) it is safe.
+		if (const int request = pendingPreviewRequest.exchange(0, std::memory_order_acq_rel);
+			request != 0) {
+			if (request < 0) {
+				StopPreview();
+			} else {
+				PreviewSong(request);
+			}
+		}
+		if (pendingDismiss.exchange(false, std::memory_order_acq_rel)) {
+			DismissDancers();
+		}
+		if (const int slot = pendingFormationSlot.exchange(-1, std::memory_order_acq_rel); slot >= 0) {
+			LoadFormation(slot);
+		}
+
 		clock += a_delta;
 		HandleHotkeys(a_delta);
 

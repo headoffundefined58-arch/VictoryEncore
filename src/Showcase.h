@@ -5,6 +5,7 @@
 #include "LDACamera.h"
 #include "Settings.h"
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -32,6 +33,16 @@ namespace VE
 		void StartNPCShowcase(RE::Actor* a_killer);
 		void PreviewSong(int a_token);
 		void StopPreview();
+		// Menu clicks run inside the input-dispatch chain; toggling the
+		// control map there crashes other input sinks (e.g. TK Dodge reads a
+		// half-toggled ControlMap with an invalid key index). Queue the
+		// request instead and execute it on the next Actor::Update frame.
+		void RequestPreview(int a_token) { pendingPreviewRequest.store(a_token, std::memory_order_release); }
+		void RequestStopPreview() { pendingPreviewRequest.store(-1, std::memory_order_release); }
+		// Same deferral for the other menu actions that touch the control
+		// map, actor positions, or AI state.
+		void RequestDismiss() { pendingDismiss.store(true, std::memory_order_release); }
+		void RequestLoadFormation(int a_slot) { pendingFormationSlot.store(a_slot, std::memory_order_release); }
 		[[nodiscard]] bool IsPreviewing() const noexcept { return previewMode; }
 		[[nodiscard]] int PreviewToken() const noexcept { return previewToken; }
 		[[nodiscard]] const std::vector<LDASong>& Songs() const noexcept;
@@ -118,6 +129,9 @@ namespace VE
 
 		bool                                 previewMode{ false };
 		int                                  previewToken{ 0 };
+		std::atomic<int>                     pendingPreviewRequest{ 0 };
+		std::atomic<bool>                    pendingDismiss{ false };
+		std::atomic<int>                     pendingFormationSlot{ -1 };
 		int                                  lastDanceToken{ 0 };
 		DanceMode                            danceMode{ DanceMode::kNone };
 		std::vector<LDASong>                 songView{};

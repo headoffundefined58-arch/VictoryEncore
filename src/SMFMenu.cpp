@@ -194,7 +194,7 @@ namespace VE
 									"##ve_song_" + std::to_string(i);
 								if (g_api.selectable(label.c_str(), activeToken == songs[i].token,
 										0, Vec2{ 0.0f, 0.0f })) {
-									Showcase::Get().PreviewSong(songs[i].token);
+									Showcase::Get().RequestPreview(songs[i].token);
 								}
 							}
 							g_api.endChild();
@@ -205,13 +205,13 @@ namespace VE
 							std::snprintf(num, sizeof(num), "%03zu. ", i + 1);
 							const std::string label = std::string(num) + songs[i].title +
 								"##ve_song_" + std::to_string(i);
-							if (g_api.selectable(label.c_str(), activeToken == songs[i].token,
-									0, Vec2{ 0.0f, 0.0f })) {
-								Showcase::Get().PreviewSong(songs[i].token);
-							}
+						if (g_api.selectable(label.c_str(), activeToken == songs[i].token,
+								0, Vec2{ 0.0f, 0.0f })) {
+							Showcase::Get().RequestPreview(songs[i].token);
 						}
 					}
-					g_api.endCombo();
+				}
+				g_api.endCombo();
 				}
 			}
 
@@ -231,7 +231,7 @@ namespace VE
 				std::snprintf(dismiss, sizeof(dismiss), "%s %d %s",
 					T(Str::Dismiss), Showcase::Get().ActiveDancerCount(), T(Str::DancersSuffix));
 				if (g_api.button(dismiss, Vec2{ -1.0f, 0.0f })) {
-					Showcase::Get().DismissDancers();
+					Showcase::Get().RequestDismiss();
 				}
 
 				const int slot = (std::clamp)(cfg.formationSlot, 0,
@@ -250,7 +250,7 @@ namespace VE
 					for (int s = 0; s < static_cast<int>(Settings::kFormationSlots); ++s) {
 						const std::string id = FormationLabel(s) + "##ve_load_" + std::to_string(s);
 						if (g_api.selectable(id.c_str(), slot == s, 0, Vec2{ 0.0f, 0.0f })) {
-							Showcase::Get().LoadFormation(s);
+							Showcase::Get().RequestLoadFormation(s);
 							MarkDirty();
 						}
 					}
@@ -367,7 +367,7 @@ namespace VE
 					// after previewing a dance without scrolling back up.
 					if (Showcase::Get().IsPreviewing() &&
 						g_api.button(T(Str::StopPreview), Vec2{ -1.0f, 0.0f })) {
-						Showcase::Get().StopPreview();
+						Showcase::Get().RequestStopPreview();
 					}
 					RenderMusicList();
 
