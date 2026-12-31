@@ -6,6 +6,8 @@
 #include <memory>
 #include <string_view>
 
+using namespace std::string_view_literals;
+
 // Vendored Open Animation Replacer Conditions API (from
 // ersh1/OpenAnimationReplacer src/API, copied per the upstream
 // "copy into your own project" instruction). Implemented locally against
