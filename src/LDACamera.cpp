@@ -160,13 +160,13 @@ namespace
 			}
 		}
 		void* ignored = nullptr;
-		if (!Platform::PatchSlot(&vtable[kRotationSlot],
+		if (!VE::Platform::PatchSlot(&vtable[kRotationSlot],
 				reinterpret_cast<void*>(&CameraRotationThunk), ignored)) {
 			return false;
 		}
-		if (!Platform::PatchSlot(&vtable[kTranslationSlot],
+		if (!VE::Platform::PatchSlot(&vtable[kTranslationSlot],
 				reinterpret_cast<void*>(&CameraTranslationThunk), ignored)) {
-			Platform::PatchSlot(&vtable[kRotationSlot], originals[0], ignored);
+			VE::Platform::PatchSlot(&vtable[kRotationSlot], originals[0], ignored);
 			return false;
 		}
 		g_originalRotation = reinterpret_cast<GetRotFn>(originals[0]);
@@ -258,8 +258,8 @@ namespace VE
 		dancer = RE::NiPointer<RE::Actor>{ a_dancer };
 		anchorPos = a_dancer->GetPosition();
 		anchorYaw = a_dancer->GetAngle().z;
-		idleTimeout = std::max(0.5f, a_idleTimeout);
-		orbitSpeed = std::max(1.0f, a_orbitSpeed);
+		idleTimeout = (std::max)(0.5f, a_idleTimeout);
+		orbitSpeed = (std::max)(1.0f, a_orbitSpeed);
 		idleTimer = 0.0f;
 		orbitAngle = anchorYaw + kPi;
 		manualOffset = { 0.0f, 0.0f, 0.0f };

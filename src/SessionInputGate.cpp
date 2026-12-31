@@ -91,7 +91,7 @@ namespace VE
 			}
 		}
 		void* ignored = nullptr;
-		if (!Platform::PatchSlot(&vtable[kSlot], reinterpret_cast<void*>(&PlayerInputThunk), ignored)) {
+		if (!VE::Platform::PatchSlot(&vtable[kSlot], reinterpret_cast<void*>(&PlayerInputThunk), ignored)) {
 			spdlog::error("[VictoryEncore] failed to hook PlayerControls input");
 			return false;
 		}
