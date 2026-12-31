@@ -179,14 +179,13 @@ namespace VE
 				const int activeToken = Showcase::Get().IsPreviewing()
 					? Showcase::Get().PreviewToken() : 0;
 				const auto preview = activeToken > 0
-					? std::string(T(Str::CurrentSong)) + ": " +
-					  (Showcase::Get().ByTokenTitle(activeToken))
-					: std::string(T(Str::MusicList));
+					? Showcase::Get().ByTokenTitle(activeToken)
+					: std::string();
 
-				if (g_api.beginCombo(T(Str::SelectMusic), preview.c_str(), 0)) {
+				if (g_api.beginCombo(T(Str::SelectDance), preview.c_str(), 0)) {
 					if (g_api.beginChild && g_api.endChild) {
 						if (g_api.beginChild("##ve_song_scroll", Vec2{ 0.0f, 320.0f }, false, 0)) {
-							g_api.textUnformatted(T(Str::MusicList), nullptr);
+							g_api.textUnformatted(T(Str::DanceList), nullptr);
 							for (std::size_t i = 0; i < songs.size(); ++i) {
 								char num[48];
 								std::snprintf(num, sizeof(num), "%03zu.  %4.0fs",
@@ -336,7 +335,6 @@ namespace VE
 					if (g_api.checkbox(T(Str::PlayerVictory), &cfg.playerVictory)) MarkDirty();
 					if (g_api.checkbox(T(Str::FollowerVictory), &cfg.followerVictory)) MarkDirty();
 					if (g_api.checkbox(T(Str::NpcVictory), &cfg.npcVictory)) MarkDirty();
-					if (g_api.checkbox(T(Str::RandomDanceVictory), &cfg.randomDanceOnVictory)) MarkDirty();
 					if (g_api.checkbox(T(Str::UseCustomMusic), &cfg.useCustomMusic)) MarkDirty();
 					if (cfg.useCustomMusic) {
 						// Pick from Data\Sound\SFX\VictoryEncore; empty = random.

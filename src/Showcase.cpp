@@ -22,6 +22,8 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <string>
@@ -1189,8 +1191,31 @@ namespace VE
 		spdlog::info("[VictoryEncore] song preview stopped");
 	}
 
+	namespace
+	{
+		std::atomic<long long> g_lastActorTickMs{ 0 };
+
+		long long NowMs()
+		{
+			return std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now().time_since_epoch()).count();
+		}
+	}
+
+	bool Showcase::ShouldCameraDriveTick()
+	{
+		const long long last = g_lastActorTickMs.load(std::memory_order_acquire);
+		return NowMs() - last > 150;
+	}
+
 	void Showcase::OnFrame(float a_delta)
 	{
+		g_lastActorTickMs.store(NowMs(), std::memory_order_release);
+
+		// Refill the waveOut streaming buffers (4 x 0.2 s); without this the
+		// showcase music goes silent after ~0.8 s.
+		LDAAudio::Get().Update();
+
 		// Execute preview requests queued by the SMF menu. The menu runs in
 		// the input-dispatch chain, where control-map / camera / animation
 		// changes crash other input sinks; here (Actor::Update) it is safe.
@@ -1211,6 +1236,16 @@ namespace VE
 
 		clock += a_delta;
 		HandleHotkeys(a_delta);
+
+		// Liveness heartbeat: one line every 2 s while a show/preview runs.
+		// If these stop appearing, the main-thread tick path died.
+		if ((previewMode || phase != Phase::kIdle) && clock - lastHeartbeat >= 2.0f) {
+			lastHeartbeat = clock;
+			spdlog::info("[VictoryEncore] show tick: phase={} preview={} music={:.1f}/{:.1f}s "
+			             "clocked={} clockActive={}",
+				static_cast<int>(phase), previewMode, musicTimer, songDuration,
+				LDAAnimationClock::Get().ClockedCount(), LDAAnimationClock::Get().Active());
+		}
 
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		if (!player) return;

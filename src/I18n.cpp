@@ -32,6 +32,8 @@ namespace
 		"No followers in your party",
 		"Restore Idle Standby Camera",
 		"Dance & Music",
+		"Select Dance",
+		"Dance List",
 		"Select Music",
 		"Music List",
 		"Stop Preview",

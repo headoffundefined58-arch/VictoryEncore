@@ -36,6 +36,13 @@ namespace
 			g_originalCameraUpdate(a_this);
 		}
 		Showcase::Get().OnCameraUpdate(0.0f);
+		// Fallback tick: if the player-actor update path stalls (e.g. its
+		// Update call stops arriving), PlayerCamera::Update — which runs on
+		// the main thread every frame in every camera mode — keeps the
+		// showcase/preview clock, audio and animation advance alive.
+		if (Showcase::Get().ShouldCameraDriveTick()) {
+			Showcase::Get().OnFrame(0.016f);
+		}
 	}
 }
 

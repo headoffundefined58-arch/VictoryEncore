@@ -48,6 +48,11 @@ namespace VE
 		[[nodiscard]] const std::vector<LDASong>& Songs() const noexcept;
 		[[nodiscard]] std::string ByTokenTitle(int a_token) const;
 		void OnFrame(float a_delta);
+
+		// Camera-driven fallback tick: returns true when the player-actor
+		// update path has not run for >150 ms while a show/preview is active,
+		// letting PlayerCamera::Update keep the showcase alive.
+		bool  ShouldCameraDriveTick();
 		void OnCameraUpdate(float a_delta);
 
 		// Troupe / formation controls.
@@ -100,6 +105,7 @@ namespace VE
 
 		Phase                                phase{ Phase::kIdle };
 		float                                clock{ 0.0f };
+		float                                lastHeartbeat{ 0.0f };
 		float                                phaseTime{ 0.0f };
 		float                                montageTime{ 0.0f };
 		float                                musicTimer{ 0.0f };

@@ -17,6 +17,8 @@ namespace VE
 			NoFollowers,
 			ManualCameraIdle,
 			DanceAndMusic,
+			SelectDance,
+			DanceList,
 			SelectMusic,
 			MusicList,
 			StopPreview,

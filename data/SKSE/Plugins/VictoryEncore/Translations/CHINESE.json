@@ -8,7 +8,7 @@
   "Restore Idle Standby Camera": "恢复闲置待机运镜",
   "Dance & Music": "舞蹈与音乐",
   "Select Music": "选择音乐",
-  "Music List": "音乐列表",
+  "Music List": "舞蹈列表",
   "Stop Preview": "停止预览",
   "Volume": "音量",
   "Troupe": "舞团设置",
@@ -36,5 +36,7 @@
   "VictoryEncore": "胜利谢幕",
   "Trigger Random Dance On Victory": "胜利触发随机舞蹈",
   "Use Custom Music": "使用自定义音乐",
-  "Custom Music Track": "自定义音乐曲目"
+  "Custom Music Track": "自定义音乐曲目",
+  "Select Dance": "选择舞蹈",
+  "Dance List": "舞蹈列表"
 }

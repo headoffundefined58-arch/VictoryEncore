@@ -39,6 +39,7 @@ namespace
 	bool g_savedFirstPerson{ false };
 	float g_savedFOV{ 0.0f };
 	RE::ActorHandle g_savedTarget{};
+	RE::BSTSmartPointer<RE::TESCameraState> g_savedState{};
 
 	RE::NiPoint3 QuatRotate(const std::array<float, 4>& q, const RE::NiPoint3& v)
 	{
@@ -122,7 +123,7 @@ namespace
 
 	void CameraRotationThunk(RE::TESCameraState* a_state, RE::NiQuaternion& a_out)
 	{
-		if (g_owned.load(std::memory_order_acquire)) {
+		if (g_owned.load(std::memory_order_acquire) && a_state && a_state == FreeState()) {
 			std::scoped_lock lock(g_poseLock);
 			if (g_poseValid) {
 				a_out = g_poseRot;
@@ -134,7 +135,7 @@ namespace
 
 	void CameraTranslationThunk(RE::TESCameraState* a_state, RE::NiPoint3& a_out)
 	{
-		if (g_owned.load(std::memory_order_acquire)) {
+		if (g_owned.load(std::memory_order_acquire) && a_state && a_state == FreeState()) {
 			std::scoped_lock lock(g_poseLock);
 			if (g_poseValid) {
 				a_out = g_posePos;
@@ -192,6 +193,8 @@ namespace VE
 		auto* cam = RE::PlayerCamera::GetSingleton();
 		if (!cam) return false;
 		if (!InstallHooks()) return false;
+		auto* freeState = FreeState();
+		if (!freeState) return false;
 
 		if (!g_saved) {
 			g_saved = true;
@@ -199,13 +202,18 @@ namespace VE
 			g_savedFirstPerson = cam->IsInFirstPerson();
 			g_savedFOV = cam->worldFOV;
 			g_savedTarget = cam->cameraTarget;
+			g_savedState = cam->currentState;
 		}
-		if (!g_wasFreeCam) {
-			cam->ForceThirdPerson();
-			cam->ToggleFreeCameraMode(false);
+		// LDA:R BeginInteractiveCamera: third person, target the dancer,
+		// then switch the camera into the (hooked) free-camera state so the
+		// engine reads our authored pose through vtable slots 4/5.
+		cam->ForceThirdPerson();
+		if (dancer) {
+			cam->cameraTarget = dancer->GetHandle();
 		}
+		cam->SetState(freeState);
 		g_owned.store(true, std::memory_order_release);
-		spdlog::info("[VictoryEncore] camera ownership taken (free camera, LDA:R model)");
+		spdlog::info("[VictoryEncore] camera ownership taken (SetState kFree, LDA:R model)");
 		return true;
 	}
 
@@ -219,12 +227,17 @@ namespace VE
 		}
 		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
 			cam->worldFOV = g_savedFOV;
-			if (!g_wasFreeCam) {
-				cam->ToggleFreeCameraMode(false); // leave free camera
+			if (g_savedState) {
+				cam->SetState(g_savedState.get());
+			} else if (g_savedFirstPerson) {
+				cam->ForceFirstPerson();
+			} else {
+				cam->ForceThirdPerson();
 			}
 			cam->cameraTarget = g_savedTarget;
 			if (g_savedFirstPerson) cam->ForceFirstPerson();
 		}
+		g_savedState = nullptr;
 		g_saved = false;
 		spdlog::info("[VictoryEncore] camera ownership released");
 	}
