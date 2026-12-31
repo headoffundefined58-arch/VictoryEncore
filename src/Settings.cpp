@@ -201,9 +201,16 @@ namespace VE
 		s.useCustomMusic = GetBool(map, "busecustommusic", false);
 		s.customMusicFile = GetStr(map, "custommusicfile", "");
 		s.detectSongIntro = GetBool(map, "bdetectsongintro", true);
-		s.previewHotkey = GetInt(map, "previewhotkey", 0x2D);
+		// Separate entries: Insert starts the dance, P toggles preview.
+		// New ini keys so an old "previewhotkey=45" value cannot collide
+		// with the dance-start key.
+		s.danceStartHotkey = GetInt(map, "dancestarthotkey", 0x2D);
+		s.previewHotkey = GetInt(map, "previewtogglehotkey", 0x50);
 		s.previewNextHotkey = GetInt(map, "previewnexthotkey", 0x27);
 		s.previewPrevHotkey = GetInt(map, "previewprevhotkey", 0x25);
+		if (s.previewHotkey == s.danceStartHotkey) {
+			s.previewHotkey = s.previewHotkey == 0x50 ? 0x2D : 0x50;
+		}
 		s.enemySearchRadius = GetFloat(map, "enemysearchradius", 12000.0f);
 		s.minKills = GetInt(map, "minkills", 1);
 		s.killSegmentDuration = GetFloat(map, "killsegmentduration", 2.2f);
@@ -254,7 +261,8 @@ namespace VE
 			{ "busecustommusic", s.useCustomMusic ? "1" : "0" },
 			{ "custommusicfile", s.customMusicFile },
 			{ "bdetectsongintro", s.detectSongIntro ? "1" : "0" },
-			{ "previewhotkey", std::to_string(s.previewHotkey) },
+			{ "dancestarthotkey", std::to_string(s.danceStartHotkey) },
+			{ "previewtogglehotkey", std::to_string(s.previewHotkey) },
 			{ "previewnexthotkey", std::to_string(s.previewNextHotkey) },
 			{ "previewprevhotkey", std::to_string(s.previewPrevHotkey) },
 			{ "maxdancers", std::to_string(s.maxDancers) },

@@ -41,7 +41,8 @@ namespace VE
 		// Standalone preview hotkeys (INI, LDA:R-style; Windows VK codes,
 		// 0 = disabled). Insert toggles preview; Left/Right switch dances
 		// while previewing.
-		int                      previewHotkey{ 0x2D };      // Insert
+		int                      danceStartHotkey{ 0x2D };   // Insert: start/stop the victory dance
+		int                      previewHotkey{ 0x50 };      // P: toggle dance preview (separate entry)
 		int                      previewNextHotkey{ 0x27 };  // Right arrow
 		int                      previewPrevHotkey{ 0x25 };  // Left arrow
 

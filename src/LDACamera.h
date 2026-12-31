@@ -46,6 +46,9 @@ namespace VE
 		RE::NiPointer<RE::Actor> dancer{};
 		RE::NiPoint3  anchorPos{};
 		float         anchorYaw{ 0.0f };
+		RE::NiPoint3  smoothPos{};   // live-follow: exponentially smoothed dancer anchor
+		float         smoothYaw{ 0.0f };
+		bool          smoothInit{ false };
 		float         idleTimeout{ 4.0f };
 		float         orbitSpeed{ 18.0f };
 		float         idleTimer{ 0.0f };

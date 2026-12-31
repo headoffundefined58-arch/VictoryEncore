@@ -121,6 +121,24 @@ namespace
 		return state && state->id == RE::CameraStates::kFree ? state : nullptr;
 	}
 
+	// Re-assert ownership every frame. Camera-overhaul mods (Cinemacam,
+	// Better Third Person...) or vanilla paths can switch the camera state or
+	// retarget the camera between our ticks; without this the free-camera
+	// pose we author is simply not queried anymore and the view drifts.
+	void EnsureOwned(RE::Actor* a_dancer)
+	{
+		auto* cam = RE::PlayerCamera::GetSingleton();
+		auto* freeState = FreeState();
+		if (!cam || !freeState) return;
+		if (cam->currentState.get() != freeState) {
+			cam->SetState(freeState);
+			spdlog::info("[VictoryEncore] camera state re-asserted (foreign SetState detected)");
+		}
+		if (a_dancer && cam->cameraTarget != a_dancer->GetHandle()) {
+			cam->cameraTarget = a_dancer->GetHandle();
+		}
+	}
+
 	void CameraRotationThunk(RE::TESCameraState* a_state, RE::NiQuaternion& a_out)
 	{
 		if (g_owned.load(std::memory_order_acquire) && a_state && a_state == FreeState()) {
@@ -248,6 +266,7 @@ namespace VE
 		if (!g_owned.load(std::memory_order_acquire)) {
 			if (!BeginOwnership()) return;
 		}
+		EnsureOwned(dancer.get());
 		{
 			std::scoped_lock lock(g_poseLock);
 			g_posePos = a_worldPos;
@@ -271,9 +290,11 @@ namespace VE
 		dancer = RE::NiPointer<RE::Actor>{ a_dancer };
 		anchorPos = a_dancer->GetPosition();
 		anchorYaw = a_dancer->GetAngle().z;
+		smoothPos = anchorPos;
+		smoothYaw = anchorYaw;
+		smoothInit = true;
 		idleTimeout = (std::max)(0.5f, a_idleTimeout);
 		orbitSpeed = (std::max)(1.0f, a_orbitSpeed);
-		idleTimer = 0.0f;
 		orbitAngle = anchorYaw + kPi;
 		manualOffset = { 0.0f, 0.0f, 0.0f };
 		manual = false;
@@ -296,45 +317,31 @@ namespace VE
 			return;
 		}
 
-		const bool w = Platform::IsKeyDown('W');
-		const bool s = Platform::IsKeyDown('S');
-		const bool a = Platform::IsKeyDown('A');
-		const bool d = Platform::IsKeyDown('D');
-		const bool anyWasd = w || s || a || d;
-
-		if (anyWasd) {
-			manual = true;
-			returning = false;
-			idleTimer = 0.0f;
-			const RE::NiPoint3 fwd = lastForward;
-			const RE::NiPoint3 right = RE::NiPoint3{ 0.0f, 0.0f, 1.0f }.Cross(fwd);
-			RE::NiPoint3 dir{};
-			if (w) dir = dir + fwd;
-			if (s) dir = dir - fwd;
-			if (d) dir = dir + right;
-			if (a) dir = dir - right;
-			if (dir.Length() > 1e-4f) {
-				dir = dir / dir.Length();
-				manualOffset = manualOffset + dir * (kManualSpeed * a_delta);
-			}
-		} else if (manual) {
-			idleTimer += a_delta;
-			if (idleTimer >= idleTimeout) {
-				manual = false;
-				returning = true;
-				idleTimer = 0.0f;
-				spdlog::info("[VictoryEncore] manual camera idle; returning to dance default");
-			}
+		// Keep the free-camera state authoritative even against camera mods.
+		if (!g_owned.load(std::memory_order_acquire)) {
+			if (!BeginOwnership()) return;
 		}
+		EnsureOwned(center);
 
-		if (returning) {
-			const float decay = std::exp(-a_delta * 4.0f);
-			manualOffset = manualOffset * decay;
-			if (manualOffset.Length() < 1.0f) {
-				manualOffset = { 0.0f, 0.0f, 0.0f };
-				returning = false;
-			}
+		// Live follow: the anchor tracks the dancer every frame (root motion
+		// in the choreography moves/turns the actor), exponentially smoothed
+		// so the camera glides instead of teleporting. Yaw wraps at ±180°.
+		const RE::NiPoint3 livePos = center->GetPosition();
+		const float liveYaw = center->GetAngle().z;
+		if (!smoothInit) {
+			smoothPos = livePos;
+			smoothYaw = liveYaw;
+			smoothInit = true;
+		} else {
+			const float k = 1.0f - std::exp(-a_delta * 8.0f);
+			smoothPos = smoothPos + (livePos - smoothPos) * k;
+			float dyaw = liveYaw - smoothYaw;
+			while (dyaw > kPi) dyaw -= 2.0f * kPi;
+			while (dyaw < -kPi) dyaw += 2.0f * kPi;
+			smoothYaw += dyaw * k;
 		}
+		anchorPos = smoothPos;
+		anchorYaw = smoothYaw;
 
 		RE::NiPoint3 worldPos{};
 		RE::NiPoint3 forward{ 1.0f, 0.0f, 0.0f };
@@ -353,14 +360,11 @@ namespace VE
 		} else {
 			// No preset camera track: smooth idle-camera orbit around the dancer,
 			// replacing the vanilla inactivity selfie camera.
-			if (!manual) {
-				orbitAngle += orbitSpeed * kDegToRad * a_delta;
-			}
+			orbitAngle += orbitSpeed * kDegToRad * a_delta;
 			const float radius = 230.0f;
 			worldPos = anchorPos + RE::NiPoint3{
 				std::cos(orbitAngle) * radius, std::sin(orbitAngle) * radius, 135.0f };
-			const auto base = center->GetPosition();
-			const RE::NiPoint3 focus{ base.x, base.y, base.z + 105.0f };
+			const RE::NiPoint3 focus{ livePos.x, livePos.y, livePos.z + 105.0f };
 			forward = focus - worldPos;
 		}
 
@@ -368,7 +372,6 @@ namespace VE
 			forward = forward / forward.Length();
 			lastForward = forward;
 		}
-		worldPos = worldPos + manualOffset;
 		ApplyPose(worldPos, forward, fov);
 	}
 

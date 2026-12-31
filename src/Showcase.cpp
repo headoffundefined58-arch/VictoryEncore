@@ -1012,8 +1012,33 @@ namespace VE
 		spdlog::info("[VictoryEncore] volume {}%", cfg.musicVolumePct);
 	}
 
-	// LDA:R-style standalone preview: hotkeys work without any menu.
-	// Insert toggles preview; Left/Right switch dances while previewing.
+	// LDA:R-style standalone hotkeys, two separate entries:
+	//   Insert (dancestarthotkey) -> start/stop the victory dance showcase;
+	//   P      (previewtogglehotkey) -> toggle the dance *preview* only.
+	// Preview must never be tied to the dance-start key.
+	void Showcase::HandleHotkeyDanceStart()
+	{
+		const auto& cfg = Settings::Get();
+		if (cfg.danceStartHotkey <= 0) return;
+		const bool down = Platform::IsKeyDown(cfg.danceStartHotkey);
+		if (down && !danceStartKeyWasDown) {
+			if (previewMode) {
+				// Leaving preview: stop it first, the dance starts next press.
+				StopPreview();
+			} else if (phase == Phase::kIdle) {
+				if (auto* player = RE::PlayerCharacter::GetSingleton(); player && !player->IsDead()) {
+					spdlog::info("[VictoryEncore] hotkey: starting victory dance");
+					StartShowcase(player, false);
+				}
+			} else {
+				// Already dancing: the same key ends the show.
+				spdlog::info("[VictoryEncore] hotkey: ending victory dance");
+				StartFadeOut();
+			}
+		}
+		danceStartKeyWasDown = down;
+	}
+
 	void Showcase::HandleHotkeyPreview()
 	{
 		const auto& cfg = Settings::Get();
@@ -1067,6 +1092,7 @@ namespace VE
 
 	void Showcase::HandleHotkeys(float a_delta)
 	{
+		HandleHotkeyDanceStart();
 		HandleHotkeyPreview();
 		if (phase == Phase::kIdle && !previewMode) {
 			spaceWasDown = Platform::IsKeyDown(VK_SPACE);
