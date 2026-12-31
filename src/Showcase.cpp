@@ -834,8 +834,7 @@ namespace VE
 		if (danceMode == DanceMode::kGoroshi) {
 			// Classic FNIS route: ldaNNN graph events drive the full authored
 			// choreography from the working mod; no OAR session is involved.
-			LDACameraController::Get().Start(&emptyCameraTrack, winner.get(),
-				Settings::Get().manualCameraIdleTimeout, Settings::Get().cameraOrbitSpeed);
+			LDACameraController::Get().Start(&emptyCameraTrack, winner.get());
 			TriggerGoroshiDance();
 			return;
 		}
@@ -854,8 +853,7 @@ namespace VE
 		DancePlayback::Get().Start(stagePerformers, currentSong->token);
 		LDACameraController::Get().Start(
 			currentCameraTrack.Valid() ? &currentCameraTrack : &emptyCameraTrack,
-			winner.get(), Settings::Get().manualCameraIdleTimeout,
-			Settings::Get().cameraOrbitSpeed);
+			winner.get());
 		if (currentFacialTrack.Valid()) {
 			LDAFacialController::Get().Start(&currentFacialTrack);
 		} else {

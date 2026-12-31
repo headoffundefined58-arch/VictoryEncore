@@ -219,6 +219,7 @@ namespace VE
 		s.introReplaySeconds = GetFloat(map, "introreplayseconds", 6.0f);
 		s.manualCameraIdleTimeout = GetFloat(map, "manualcameraidletimeout", 4.0f);
 		s.cameraOrbitSpeed = GetFloat(map, "cameraorbitspeed", 18.0f);
+		s.idleCinematicCamera = GetBool(map, "bidlecinematiccamera", true);
 		s.ldaRoot = GetStr(map, "ldaroot", s.ldaRoot);
 
 		s.musicVolumePct = std::clamp(s.musicVolumePct, 0, 100);
@@ -283,6 +284,7 @@ namespace VE
 			{ "introreplayseconds", fmt::format("{:.1f}", s.introReplaySeconds) },
 			{ "manualcameraidletimeout", fmt::format("{:.1f}", s.manualCameraIdleTimeout) },
 			{ "cameraorbitspeed", fmt::format("{:.1f}", s.cameraOrbitSpeed) },
+			{ "bidlecinematiccamera", s.idleCinematicCamera ? "1" : "0" },
 			{ "ldaroot", s.ldaRoot },
 		};
 

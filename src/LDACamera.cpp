@@ -2,6 +2,7 @@
 
 #include "LDACamera.h"
 #include "Platform.h"
+#include "Settings.h"
 
 #include <windows.h>
 
@@ -14,7 +15,6 @@ namespace
 {
 	constexpr float kPi = 3.14159265358979323846f;
 	constexpr float kDegToRad = kPi / 180.0f;
-	constexpr float kManualSpeed = 260.0f; // units / second
 
 	// LDA:R: FreeCameraState vtable slots 4 (GetRotation) and 5
 	// (GetTranslation) are overridden while the session owns the camera.
@@ -280,30 +280,29 @@ namespace VE
 		}
 	}
 
-	void LDACameraController::Start(const CameraTrack* a_track, RE::Actor* a_dancer,
-		float a_idleTimeout, float a_orbitSpeed)
+	void LDACameraController::Start(const CameraTrack* a_track, RE::Actor* a_dancer)
 	{
 		if (!a_dancer) {
 			return;
 		}
-		track = a_track;
+		track = a_track && a_track->Valid() ? a_track : nullptr;
 		dancer = RE::NiPointer<RE::Actor>{ a_dancer };
 		anchorPos = a_dancer->GetPosition();
 		anchorYaw = a_dancer->GetAngle().z;
 		smoothPos = anchorPos;
 		smoothYaw = anchorYaw;
 		smoothInit = true;
-		idleTimeout = (std::max)(0.5f, a_idleTimeout);
-		orbitSpeed = (std::max)(1.0f, a_orbitSpeed);
-		orbitAngle = anchorYaw + kPi;
-		manualOffset = { 0.0f, 0.0f, 0.0f };
-		manual = false;
-		returning = false;
 		active = true;
-		// Ownership is taken here / by the first ApplyPose from Update().
-		BeginOwnership();
-		spdlog::info("[VictoryEncore] LDA camera started: track={} ({} samples), idleTimeout={:.1f}s",
-			track && track->Valid(), track ? track->samples.size() : 0, idleTimeout);
+		// Authored camera only: take ownership when the dance ships a track.
+		// Without a track the independent IdleCinematicCamera decides whether
+		// to take over, and the vanilla idle camera otherwise stays intact.
+		if (track) {
+			BeginOwnership();
+			spdlog::info("[VictoryEncore] LDA camera started: track={} ({} samples)",
+				track->Valid(), track->samples.size());
+		} else {
+			spdlog::info("[VictoryEncore] LDA camera: no authored track; idle cinematic module will decide");
+		}
 	}
 
 	void LDACameraController::Update(float a_musicTime, float a_delta)
@@ -314,6 +313,13 @@ namespace VE
 		auto* center = dancer.get();
 		if (!center) {
 			Stop();
+			return;
+		}
+
+		// No authored track: the whole pose decision belongs to the
+		// independent idle cinematic module (or to nothing at all).
+		if (!track) {
+			IdleCinematicCamera::Get().Update(center, a_delta);
 			return;
 		}
 
@@ -345,27 +351,16 @@ namespace VE
 
 		RE::NiPoint3 worldPos{};
 		RE::NiPoint3 forward{ 1.0f, 0.0f, 0.0f };
-		float fov = track && track->Valid() ? track->fov : 70.0f;
+		const float fov = track->fov;
 
-		if (track && track->Valid()) {
-			std::array<float, 3> pos{};
-			std::array<float, 4> rot{};
-			if (track->Sample(a_musicTime, pos, rot)) {
-				// Authored relative to the dancer's capture rig root (Z-up, +Y forward).
-				const RE::NiPoint3 rel{ pos[0], pos[1], pos[2] + track->heightOffset };
-				worldPos = anchorPos + RotateZ(rel, anchorYaw + track->yawDegrees * kDegToRad);
-				forward = RotateZ(QuatRotate(rot, { 0.0f, 1.0f, 0.0f }),
-					anchorYaw + track->yawDegrees * kDegToRad);
-			}
-		} else {
-			// No preset camera track: smooth idle-camera orbit around the dancer,
-			// replacing the vanilla inactivity selfie camera.
-			orbitAngle += orbitSpeed * kDegToRad * a_delta;
-			const float radius = 230.0f;
-			worldPos = anchorPos + RE::NiPoint3{
-				std::cos(orbitAngle) * radius, std::sin(orbitAngle) * radius, 135.0f };
-			const RE::NiPoint3 focus{ livePos.x, livePos.y, livePos.z + 105.0f };
-			forward = focus - worldPos;
+		std::array<float, 3> pos{};
+		std::array<float, 4> rot{};
+		if (track->Sample(a_musicTime, pos, rot)) {
+			// Authored relative to the dancer's capture rig root (Z-up, +Y forward).
+			const RE::NiPoint3 rel{ pos[0], pos[1], pos[2] + track->heightOffset };
+			worldPos = anchorPos + RotateZ(rel, anchorYaw + track->yawDegrees * kDegToRad);
+			forward = RotateZ(QuatRotate(rot, { 0.0f, 1.0f, 0.0f }),
+				anchorYaw + track->yawDegrees * kDegToRad);
 		}
 
 		if (forward.Length() > 1e-4f) {
@@ -377,13 +372,80 @@ namespace VE
 
 	void LDACameraController::Stop()
 	{
+		IdleCinematicCamera::Get().Reset();
 		Restore();
 		track = nullptr;
 		dancer.reset();
 		active = false;
-		manual = false;
-		returning = false;
-		manualOffset = { 0.0f, 0.0f, 0.0f };
+	}
+
+	// --- IdleCinematicCamera: independent module -------------------------------
+
+	IdleCinematicCamera& IdleCinematicCamera::Get()
+	{
+		static IdleCinematicCamera instance;
+		return instance;
+	}
+
+	void IdleCinematicCamera::Update(RE::Actor* a_dancer, float a_delta)
+	{
+		if (!a_dancer || a_dancer->IsDead()) {
+			Reset();
+			return;
+		}
+		const auto& cfg = Settings::Get();
+		if (!cfg.idleCinematicCamera) {
+			// Feature disabled: vanilla / Cinemacam idle camera stays untouched.
+			Reset();
+			return;
+		}
+
+		// Any player input hands the camera straight back to the vanilla idle
+		// camera until the player is idle again.
+		const bool input =
+			Platform::IsKeyDown('W') || Platform::IsKeyDown('A') ||
+			Platform::IsKeyDown('S') || Platform::IsKeyDown('D') ||
+			Platform::IsKeyDown(VK_LBUTTON) || Platform::IsKeyDown(VK_RBUTTON);
+		if (input) {
+			idleTimer = 0.0f;
+			if (orbiting) {
+				orbiting = false;
+				LDACameraController::Get().EndOwnership();
+				spdlog::info("[VictoryEncore] idle cinematic camera paused (player input)");
+			}
+			return;
+		}
+
+		idleTimer += a_delta;
+		if (!orbiting) {
+			if (idleTimer < 1.0f) {
+				return; // small grace period before taking over
+			}
+			orbiting = true;
+			orbitAngle = a_dancer->GetAngle().z + kPi;
+			spdlog::info("[VictoryEncore] idle cinematic camera engaged (no authored track)");
+		}
+
+		orbitAngle += cfg.cameraOrbitSpeed * kDegToRad * a_delta;
+		const auto base = a_dancer->GetPosition();
+		const float radius = 230.0f;
+		const RE::NiPoint3 worldPos{ base.x + std::cos(orbitAngle) * radius,
+			base.y + std::sin(orbitAngle) * radius, base.z + 135.0f };
+		const RE::NiPoint3 focus{ base.x, base.y, base.z + 105.0f };
+		RE::NiPoint3 forward = focus - worldPos;
+		if (forward.Length() > 1e-4f) {
+			forward = forward / forward.Length();
+		}
+		LDACameraController::Get().ApplyPose(worldPos, forward, 70.0f);
+	}
+
+	void IdleCinematicCamera::Reset()
+	{
+		if (orbiting) {
+			orbiting = false;
+			LDACameraController::Get().EndOwnership();
+			spdlog::info("[VictoryEncore] idle cinematic camera released");
+		}
 		idleTimer = 0.0f;
 	}
 
