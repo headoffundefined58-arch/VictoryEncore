@@ -36,7 +36,7 @@ namespace VE
 		const auto result = api->AddCustomCondition(SKSE::GetPluginHandle(),
 			plugin->GetName().data(), plugin->GetVersion(),
 			VEDanceTokenCondition::CONDITION_NAME.data(),
-			OAR_API::Conditions::CustomCondition::GetFactory<VEDanceTokenCondition>());
+			Conditions::CustomCondition::GetFactory<VEDanceTokenCondition>());
 		switch (result) {
 		case APIResult::OK:
 			spdlog::info("[VictoryEncore] registered OAR condition '{}'", VEDanceTokenCondition::CONDITION_NAME);

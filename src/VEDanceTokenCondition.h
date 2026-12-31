@@ -15,7 +15,7 @@ namespace VE
 	// reference is one of its performers - replacing the upstream
 	// IsInFaction(DanceStudioData.esl) + CompareValues(GLOB) pair, so neither
 	// the esl nor DanceStudio.dll is needed.
-	class VEDanceTokenCondition final : public OAR_API::Conditions::CustomCondition
+	class VEDanceTokenCondition final : public Conditions::CustomCondition
 	{
 	public:
 		constexpr static inline std::string_view CONDITION_NAME = "VEDanceToken"sv;
@@ -45,7 +45,7 @@ namespace VE
 	private:
 		[[nodiscard]] bool DanceTriggerMatches(const RE::TESObjectREFR* a_refr) const;
 
-		OAR_API::Conditions::INumericConditionComponent* tokenComponent{ nullptr };
+		Conditions::INumericConditionComponent* tokenComponent{ nullptr };
 	};
 
 	// Registers the condition with Open Animation Replacer. Call inside the
