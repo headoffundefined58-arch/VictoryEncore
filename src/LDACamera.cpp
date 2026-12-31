@@ -3,6 +3,8 @@
 #include "LDACamera.h"
 #include "Platform.h"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
