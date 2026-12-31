@@ -33,6 +33,7 @@ namespace VE
 
 			struct Vec2 { float x, y; };
 			struct ImGuiIOView { int configFlags; int backendFlags; Vec2 displaySize; };
+			struct ImDrawList; // opaque; only ever handed back to ImGui exports
 
 			using RenderFn = void(__stdcall*)();
 
@@ -61,8 +62,11 @@ namespace VE
 				void (*setNextWindowPos)(Vec2, int, Vec2) = nullptr;                // igSetNextWindowPos
 				void (*setNextWindowBgAlpha)(float) = nullptr;                      // igSetNextWindowBgAlpha
 				void (*setWindowFontScale)(float) = nullptr;                        // igSetWindowFontScale
-				void* (*getIO)() = nullptr;                                         // igGetIO
-				bool (*beginChild)(const char*, Vec2, bool, int) = nullptr;         // igBeginChild_Str
+			void* (*getIO)() = nullptr;                                         // igGetIO
+			ImDrawList* (*getForegroundDrawList)() = nullptr;                   // igGetForegroundDrawList_Nil
+			void (*drawListAddText)(ImDrawList*, Vec2, unsigned int, const char*, const char*) = nullptr; // ImDrawList_AddText_Vec2
+			void (*calcTextSize)(Vec2*, const char*, const char*, bool, float) = nullptr; // igCalcTextSize
+			bool (*beginChild)(const char*, Vec2, bool, int) = nullptr;         // igBeginChild_Str
 				void (*endChild)() = nullptr;                                       // igEndChild
 				std::int64_t (*registerHud)(RenderFn) = nullptr;                    // RegisterHudElement
 				void (*unregisterHud)(std::uint64_t) = nullptr;                     // UnregisterHudElement
@@ -111,6 +115,9 @@ namespace VE
 				a_api.setNextWindowBgAlpha = Resolve<decltype(Api::setNextWindowBgAlpha)>("igSetNextWindowBgAlpha");
 				a_api.setWindowFontScale = Resolve<decltype(Api::setWindowFontScale)>("igSetWindowFontScale");
 				a_api.getIO           = Resolve<decltype(Api::getIO)>("igGetIO");
+				a_api.getForegroundDrawList = Resolve<decltype(Api::getForegroundDrawList)>("igGetForegroundDrawList_Nil");
+				a_api.drawListAddText = Resolve<decltype(Api::drawListAddText)>("ImDrawList_AddText_Vec2");
+				a_api.calcTextSize    = Resolve<decltype(Api::calcTextSize)>("igCalcTextSize");
 				a_api.beginChild      = Resolve<decltype(Api::beginChild)>("igBeginChild_Str");
 				a_api.endChild        = Resolve<decltype(Api::endChild)>("igEndChild");
 				a_api.registerHud     = Resolve<decltype(Api::registerHud)>("RegisterHudElement");
@@ -135,11 +142,34 @@ namespace VE
 				return duration<double>(steady_clock::now().time_since_epoch()).count();
 			}
 
-			// Volume feedback uses the game's own DebugNotification. The old
-			// ImGui toast HUD crashed inside SMF's render hook (null ImGui
-			// window when pressing +/- mid-dance) and is gone on purpose.
+			// Volume toast: pure foreground draw-list text at screen center.
+			// Deliberately windowless — the old igBegin-based HUD crashed
+			// inside SMF's render hook (null ImGui window), so this path
+			// never creates a window at all.
 			void __stdcall RenderVolumeToast()
 			{
+				if (!g_api.getForegroundDrawList || !g_api.drawListAddText ||
+					!g_api.calcTextSize) return;
+				if (NowSeconds() > g_toastUntil.load(std::memory_order_acquire)) return;
+				float w = 1280.0f;
+				float h = 720.0f;
+				if (g_api.getIO) {
+					if (const auto* io = static_cast<const ImGuiIOView*>(g_api.getIO())) {
+						w = io->displaySize.x;
+						h = io->displaySize.y;
+						if (w <= 1.0f || h <= 1.0f) return;
+					}
+				}
+				char buf[64];
+				std::snprintf(buf, sizeof(buf), "%s %d%%",
+					T(Str::Volume), g_toastPercent.load(std::memory_order_acquire));
+				Vec2 size{};
+				g_api.calcTextSize(&size, buf, nullptr, false, 0.0f);
+				const Vec2 pos{ (w - size.x) * 0.5f, (h - size.y) * 0.5f };
+				if (auto* dl = g_api.getForegroundDrawList()) {
+					constexpr unsigned int kWhite = 0xFFFFFFFFu;
+					g_api.drawListAddText(dl, pos, kWhite, buf, nullptr);
+				}
 			}
 
 			std::string FormationLabel(int a_slot)
@@ -403,6 +433,10 @@ namespace VE
 			sectionPath = std::string(I18n::T(I18n::Str::MenuTitle)) + "/" +
 				I18n::T(I18n::Str::StageSettings);
 			g_api.addSectionItem(sectionPath.c_str(), &RenderPage);
+			if (g_api.registerHud && g_api.getForegroundDrawList &&
+				g_api.drawListAddText && g_api.calcTextSize) {
+				g_hudId = g_api.registerHud(&RenderVolumeToast);
+			}
 			g_registered = true;
 			spdlog::info("[VictoryEncore] SMF menu registered (lang='{}' skyrim='{}' hud={})",
 				ActiveLanguageName(), SkyrimLanguage(), g_hudId);
@@ -411,8 +445,8 @@ namespace VE
 
 		void ShowVolumeToast(int a_percent)
 		{
-			const int pct = std::clamp(a_percent, 0, 100);
-			RE::DebugNotification(fmt::format("{} {}%", T(Str::Volume), pct).c_str());
+			g_toastPercent.store(std::clamp(a_percent, 0, 100), std::memory_order_release);
+			g_toastUntil.store(NowSeconds() + 1.6, std::memory_order_release);
 		}
 
 		void FlushIfDirty()
