@@ -112,14 +112,12 @@ namespace
 			(info.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
 	}
 
-	RE::FreeCameraState* FreeState()
+	RE::TESCameraState* FreeState()
 	{
 		auto* cam = RE::PlayerCamera::GetSingleton();
 		if (!cam) return nullptr;
 		auto* state = cam->cameraStates[RE::CameraStates::kFree].get();
-		return state && state->id == RE::CameraStates::kFree
-			? static_cast<RE::FreeCameraState*>(state)
-			: nullptr;
+		return state && state->id == RE::CameraStates::kFree ? state : nullptr;
 	}
 
 	void CameraRotationThunk(RE::TESCameraState* a_state, RE::NiQuaternion& a_out)
