@@ -57,7 +57,7 @@ namespace
 		if (!menuOpen && a_events) {
 			for (auto* event = *a_events; event; event = event->next) {
 				if (event->GetEventType() != RE::INPUT_EVENT_TYPE::kMouseMove) continue;
-				auto* move = static_cast<RE::MouseMoveEvent*>(event);
+				const auto* move = static_cast<const RE::MouseMoveEvent*>(event);
 				g_mouseDX.fetch_add(static_cast<float>(move->mouseInputX), std::memory_order_relaxed);
 				g_mouseDY.fetch_add(static_cast<float>(move->mouseInputY), std::memory_order_relaxed);
 			}
