@@ -268,15 +268,14 @@ namespace VE
 		}
 		EnsureOwned(dancer.get());
 		{
-			std	{
-		std::scoped_lock lock(g_poseLock);
-		g_posePos = a_worldPos;
-		g_poseRot = QuatFromForwardUp(a_forward, { 0.0f, 0.0f, 1.0f });
-		g_poseValid = true;
-	}
-	// Remember the live pose: LMB captures it for a seamless manual switch.
-	lastPosePos = a_worldPos;
-	lastForward = a_forward;
+			std::scoped_lock lock(g_poseLock);
+			g_posePos = a_worldPos;
+			g_poseRot = QuatFromForwardUp(a_forward, { 0.0f, 0.0f, 1.0f });
+			g_poseValid = true;
+		}
+		// Remember the live pose: LMB captures it for a seamless manual switch.
+		lastPosePos = a_worldPos;
+		lastForward = a_forward;
 		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
 			if (a_fov > 10.0f && a_fov < 130.0f) {
 				cam->worldFOV = a_fov;
