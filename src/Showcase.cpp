@@ -1235,6 +1235,8 @@ namespace VE
 			}
 		}
 		HUDGate::Get().Configure(cfg.toggleMenus, cfg.toggleNotifications);
+		// Dancing hides every HUD movie (restored by RestoreCamera on Space).
+		HUDGate::Get().SetAllHidden(true);
 	}
 
 	const void* Showcase::CharacterInstance(RE::Actor* a_actor) const

@@ -90,6 +90,7 @@ namespace VE
 			std::mutex        g_titleLock{};
 			std::string       g_nowPlaying{};
 			std::atomic<bool> g_nowPlayingActive{ false };
+			std::atomic<double> g_nowPlayingUntil{ 0.0 };
 			std::int64_t      g_hudId{ 0 };
 			int               g_dancerIndex{ 0 };
 
@@ -171,7 +172,8 @@ namespace VE
 				if (!dl) return;
 				constexpr unsigned int kWhite = 0xFFFFFFFFu;
 
-				if (g_nowPlayingActive.load(std::memory_order_acquire)) {
+				if (g_nowPlayingActive.load(std::memory_order_acquire) &&
+					NowSeconds() < g_nowPlayingUntil.load(std::memory_order_acquire)) {
 					std::string title;
 					{
 						std::scoped_lock lock(g_titleLock);
@@ -515,7 +517,9 @@ namespace VE
 				std::scoped_lock lock(g_titleLock);
 				g_nowPlaying = (a_title && *a_title) ? a_title : "";
 			}
-			g_nowPlayingActive.store(a_title && *a_title, std::memory_order_release);
+			const bool active = a_title && *a_title;
+			g_nowPlayingUntil.store(active ? NowSeconds() + 3.0 : 0.0, std::memory_order_release);
+			g_nowPlayingActive.store(active, std::memory_order_release);
 		}
 
 		void FlushIfDirty()

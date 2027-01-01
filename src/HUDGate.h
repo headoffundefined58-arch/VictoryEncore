@@ -18,6 +18,8 @@ namespace VE
 
 		bool Register();
 		void Configure(bool a_hideMenus, bool a_hideNotifications);
+		// Hides every Scaleform HUD movie during the dance (allHidden).
+		void SetAllHidden(bool a_hidden) noexcept;
 		void Restore() noexcept;
 
 	private:
@@ -32,6 +34,7 @@ namespace VE
 		std::mutex installLock{};
 		std::vector<std::string> movies{};
 		std::atomic<bool> hidden{ false };
+		std::atomic<bool> allHidden{ false };
 
 		HUDGate() = default;
 		HUDGate(const HUDGate&) = delete;

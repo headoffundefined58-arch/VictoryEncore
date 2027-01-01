@@ -51,9 +51,15 @@ namespace VE
 		hidden.store(true, std::memory_order_release);
 	}
 
+	void HUDGate::SetAllHidden(bool a_hidden) noexcept
+	{
+		allHidden.store(a_hidden, std::memory_order_release);
+	}
+
 	void HUDGate::Restore() noexcept
 	{
 		hidden.store(false, std::memory_order_release);
+		allHidden.store(false, std::memory_order_release);
 	}
 
 	bool HUDGate::Matches(const char* a_url) const noexcept
@@ -79,6 +85,12 @@ namespace VE
 			}
 		}
 		if (!original) return;
+		if (self->allHidden.load(std::memory_order_acquire)) {
+			// Hide every HUD movie while dancing; any actually open menu is
+			// still allowed to render so the player is never stuck.
+			auto* ui = RE::UI::GetSingleton();
+			if (!ui || !ui->IsShowingMenus()) return;
+		}
 		if (self->hidden.load(std::memory_order_acquire)) {
 			auto* def = a_movie->GetMovieDef();
 			const char* url = def ? def->GetFileURL() : nullptr;

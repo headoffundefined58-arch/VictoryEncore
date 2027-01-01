@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include "SessionInputGate.h"
+#include "Platform.h"
 
 #include <atomic>
 #include <filesystem>
