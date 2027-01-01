@@ -58,6 +58,8 @@ namespace VE
 			Unassign,
 			AssignNPC,
 			AssignPlayer,
+			DefaultMusic,
+			ClassicTag,
 			Count
 		};
 

@@ -16,5 +16,9 @@ namespace VE
 
 		// Center-screen volume readout driven by numpad +/- during a dance.
 		void ShowVolumeToast(int a_percent);
+
+		// Top-left now-playing title during a dance showcase or preview.
+		// nullptr clears the readout.
+		void SetNowPlaying(const char* a_title);
 	}
 }

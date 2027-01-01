@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -86,6 +87,9 @@ namespace VE
 			std::atomic<bool> g_dirty{ false };
 			std::atomic<int>  g_toastPercent{ 85 };
 			std::atomic<double> g_toastUntil{ 0.0 };
+			std::mutex        g_titleLock{};
+			std::string       g_nowPlaying{};
+			std::atomic<bool> g_nowPlayingActive{ false };
 			std::int64_t      g_hudId{ 0 };
 			int               g_dancerIndex{ 0 };
 
@@ -146,15 +150,14 @@ namespace VE
 				return duration<double>(steady_clock::now().time_since_epoch()).count();
 			}
 
-			// Volume toast: pure foreground draw-list text at screen center.
-			// Deliberately windowless — the old igBegin-based HUD crashed
-			// inside SMF's render hook (null ImGui window), so this path
-			// never creates a window at all.
-			void __stdcall RenderVolumeToast()
+			// HUD: pure foreground draw-list text (volume toast at screen
+			// center, now-playing title at top-left). Deliberately windowless
+			// — the old igBegin-based HUD crashed inside SMF's render hook
+			// (null ImGui window), so this path never creates a window.
+			void __stdcall RenderHud()
 			{
 				if (!g_api.getForegroundDrawList || !g_api.drawListAddText ||
 					!g_api.calcTextSize) return;
-				if (NowSeconds() > g_toastUntil.load(std::memory_order_acquire)) return;
 				float w = 1280.0f;
 				float h = 720.0f;
 				if (g_api.getIO) {
@@ -164,16 +167,29 @@ namespace VE
 						if (w <= 1.0f || h <= 1.0f) return;
 					}
 				}
+				auto* dl = g_api.getForegroundDrawList();
+				if (!dl) return;
+				constexpr unsigned int kWhite = 0xFFFFFFFFu;
+
+				if (g_nowPlayingActive.load(std::memory_order_acquire)) {
+					std::string title;
+					{
+						std::scoped_lock lock(g_titleLock);
+						title = g_nowPlaying;
+					}
+					if (!title.empty()) {
+						g_api.drawListAddText(dl, Vec2{ 18.0f, 12.0f }, kWhite,
+							title.c_str(), nullptr);
+					}
+				}
+				if (NowSeconds() > g_toastUntil.load(std::memory_order_acquire)) return;
 				char buf[64];
 				std::snprintf(buf, sizeof(buf), "%s %d%%",
 					T(Str::Volume), g_toastPercent.load(std::memory_order_acquire));
 				Vec2 size{};
 				g_api.calcTextSize(&size, buf, nullptr, false, 0.0f);
 				const Vec2 pos{ (w - size.x) * 0.5f, (h - size.y) * 0.5f };
-				if (auto* dl = g_api.getForegroundDrawList()) {
-					constexpr unsigned int kWhite = 0xFFFFFFFFu;
-					g_api.drawListAddText(dl, pos, kWhite, buf, nullptr);
-				}
+				g_api.drawListAddText(dl, pos, kWhite, buf, nullptr);
 			}
 
 			std::string FormationLabel(int a_slot)
@@ -203,8 +219,11 @@ namespace VE
 								char num[48];
 								std::snprintf(num, sizeof(num), "%03zu.  %4.0fs",
 									i + 1, songs[i].duration);
-								const std::string label = std::string(num) + "  " + songs[i].title +
-									"##ve_song_" + std::to_string(i);
+							const std::string title = songs[i].classic
+								? std::string("[") + T(Str::ClassicTag) + "] " + songs[i].title
+								: songs[i].title;
+							const std::string label = std::string(num) + "  " + title +
+								"##ve_song_" + std::to_string(i);
 								if (g_api.selectable(label.c_str(), activeToken == songs[i].token,
 										0, Vec2{ 0.0f, 0.0f })) {
 									Showcase::Get().RequestPreview(songs[i].token);
@@ -216,7 +235,10 @@ namespace VE
 						for (std::size_t i = 0; i < songs.size(); ++i) {
 							char num[24];
 							std::snprintf(num, sizeof(num), "%03zu. ", i + 1);
-							const std::string label = std::string(num) + songs[i].title +
+							const std::string title = songs[i].classic
+								? std::string("[") + T(Str::ClassicTag) + "] " + songs[i].title
+								: songs[i].title;
+							const std::string label = std::string(num) + title +
 								"##ve_song_" + std::to_string(i);
 						if (g_api.selectable(label.c_str(), activeToken == songs[i].token,
 								0, Vec2{ 0.0f, 0.0f })) {
@@ -473,7 +495,7 @@ namespace VE
 			g_api.addSectionItem(sectionPath.c_str(), &RenderPage);
 			if (g_api.registerHud && g_api.getForegroundDrawList &&
 				g_api.drawListAddText && g_api.calcTextSize) {
-				g_hudId = g_api.registerHud(&RenderVolumeToast);
+				g_hudId = g_api.registerHud(&RenderHud);
 			}
 			g_registered = true;
 			spdlog::info("[VictoryEncore] SMF menu registered (lang='{}' skyrim='{}' hud={})",
@@ -485,6 +507,15 @@ namespace VE
 		{
 			g_toastPercent.store(std::clamp(a_percent, 0, 100), std::memory_order_release);
 			g_toastUntil.store(NowSeconds() + 1.6, std::memory_order_release);
+		}
+
+		void SetNowPlaying(const char* a_title)
+		{
+			{
+				std::scoped_lock lock(g_titleLock);
+				g_nowPlaying = (a_title && *a_title) ? a_title : "";
+			}
+			g_nowPlayingActive.store(a_title && *a_title, std::memory_order_release);
 		}
 
 		void FlushIfDirty()

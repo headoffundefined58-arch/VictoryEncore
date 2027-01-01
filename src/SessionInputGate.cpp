@@ -21,6 +21,8 @@ namespace
 
 	std::atomic<bool> g_installed{ false };
 	std::atomic<bool> g_owned{ false };
+	std::atomic<float> g_mouseDX{ 0.0f };
+	std::atomic<float> g_mouseDY{ 0.0f };
 	PlayerInputFn g_original{ nullptr };
 
 	bool Executable(std::uintptr_t a_address) noexcept
@@ -47,9 +49,30 @@ namespace
 			a_pc->data.prevLookVec = { 0.0f, 0.0f };
 			a_pc->data.autoMove = false;
 		}
-		// Dancing counts as idle: all movement and look input stays zeroed
-		// so the player is idle and the cinematic camera owns the shot.
-		return RE::BSEventNotifyControl::kContinue;
+		// Dancing counts as idle: all movement and look input stays zeroed.
+		// Capture mouse-look deltas for the showcase free camera and stop
+		// mouse clicks from reaching downstream sinks (vanilla attack /
+		// camera-overhaul input handlers), so LMB/RMB cannot interrupt the
+		// performance. Menus stay interactive, and keyboard input (SMF menu
+		// toggle) is never stopped.
+		auto* ui = RE::UI::GetSingleton();
+		const bool menuOpen = ui && ui->IsShowingMenus();
+		bool mouseButton = false;
+		if (!menuOpen && a_events) {
+			for (auto* event = *a_events; event; event = event->next) {
+				if (event->GetEventType() == RE::INPUT_EVENT_TYPE::kButton &&
+					event->GetDevice() == RE::INPUT_DEVICE::kMouse) {
+					mouseButton = true;
+				} else if (event->GetEventType() == RE::INPUT_EVENT_TYPE::kMouseMove) {
+					const auto* move = static_cast<const RE::MouseMoveEvent*>(event);
+					g_mouseDX.fetch_add(static_cast<float>(move->mouseInputX), std::memory_order_relaxed);
+					g_mouseDY.fetch_add(static_cast<float>(move->mouseInputY), std::memory_order_relaxed);
+				}
+			}
+		}
+		return (!menuOpen && mouseButton)
+			? RE::BSEventNotifyControl::kStop
+			: RE::BSEventNotifyControl::kContinue;
 	}
 }
 
@@ -105,11 +128,21 @@ namespace VE
 
 	void SessionInputGate::SetOwned(bool a_owned) noexcept
 	{
+		if (!a_owned) {
+			g_mouseDX.store(0.0f, std::memory_order_relaxed);
+			g_mouseDY.store(0.0f, std::memory_order_relaxed);
+		}
 		g_owned.store(a_owned, std::memory_order_release);
 	}
 
 	bool SessionInputGate::Owned() const noexcept
 	{
 		return g_owned.load(std::memory_order_acquire);
+	}
+
+	void SessionInputGate::TakeMouseDelta(float& a_dx, float& a_dy) noexcept
+	{
+		a_dx = g_mouseDX.exchange(0.0f, std::memory_order_acq_rel);
+		a_dy = g_mouseDY.exchange(0.0f, std::memory_order_acq_rel);
 	}
 }

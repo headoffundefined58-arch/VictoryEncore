@@ -3,6 +3,7 @@
 #include "DancePlayback.h"
 #include "GoroshiCatalog.h"
 #include "LDACatalog.h"
+#include "LDACamera.h"
 #include "Settings.h"
 
 #include <array>
@@ -112,7 +113,8 @@ namespace VE
 		enum class Phase
 		{
 			kIdle,
-			kDance,
+			kIntro,   // kill-replay window [0, introEnd): no OAR dance idle yet
+			kDance,   // main song [introEnd, songDuration): OAR dance idle
 			kFadeOut,
 		};
 
@@ -140,6 +142,11 @@ namespace VE
 			RE::NiPoint3             position{};
 			bool                     collision{ true };
 			bool                     aiEnabled{ true };
+			bool                     hasCharController{ false };
+			bool                     ccNoSim{ false };
+			bool                     ccNoCharacterCollisions{ false };
+			bool                     ccNotPushable{ false };
+			float                    ccGravity{ 0.0f };
 		};
 
 		// One companion's staggered approach to its formation spot around C.
@@ -195,11 +202,10 @@ namespace VE
 		// approach and surround this point.
 		RE::NiPoint3                         cCenter{};
 		float                                cYaw{ 0.0f };
-		// Victory intro: kill-replay events play in the current view while
-		// the dance itself runs from the first frame of the music and is
-		// never restarted. Vanilla idle / Cinemacam cinematic camera is untouched.
-		bool                                 introReplayActive{ false };
-		bool                                 introSegmentStarted{ false };
+		// Intro replay state is represented by Phase::kIntro; the dance
+		// clock runs continuously from the first frame of the music in both
+		// phases. Vanilla idle / Cinemacam cinematic camera is untouched
+		// after the free camera's 5 s idle hand-back.
 
 		std::unordered_set<std::string>      knownKillmoves{};
 		std::vector<CapturedAction>          plan{};
@@ -253,6 +259,7 @@ namespace VE
 		void StartShowcaseGroup(const std::vector<RE::Actor*>& a_winners, bool a_npcMode);
 		void AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors);
 		void ClearStagePerformers();
+		void CaptureStageBackup();
 		void ApplyStageOptions();
 		void StartFadeOut();
 		void Abort();
@@ -267,12 +274,16 @@ namespace VE
 		void MarkIdleCamera();
 		void TriggerGoroshiDance();
 		void BuildSongView();
+		[[nodiscard]] DanceMode ActiveSongMode() const noexcept;
 		[[nodiscard]] float MusicPosition() const noexcept;
 		[[nodiscard]] bool MusicPlaying() const noexcept;
 		void StopMusic();
 		void RestoreCamera();
 		void TriggerSegment(std::size_t a_index);
+		void UpdateIntro(float a_delta);
+		void EndIntro();
 		void UpdateDance(float a_delta);
+		[[nodiscard]] float FinalizeIntro(float a_detected, float a_duration) const;
 
 		[[nodiscard]] bool IsKillmoveEvent(const char* a_event) const;
 		[[nodiscard]] bool IsNormalAttackEvent(const char* a_event) const;

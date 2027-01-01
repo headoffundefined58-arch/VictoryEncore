@@ -6,6 +6,8 @@
 #include "LDAAudio.h"
 #include "LDAAnimationClock.h"
 #include "LDAFacial.h"
+#include "HUDGate.h"
+#include "I18n.h"
 #include "MainPump.h"
 #include "Platform.h"
 #include "ReplayPlanner.h"
@@ -26,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <random>
 #include <string>
@@ -57,7 +60,9 @@ namespace
 	{
 		if (!a_actor || !a_object) return;
 		if (auto* mgr = RE::ActorEquipManager::GetSingleton()) {
-			mgr->UnequipObject(a_actor, a_object, nullptr, 1, nullptr, true, false, false, false);
+			// Force + apply now: a queued equip inside the dance idle can
+			// otherwise leave the weapon visually attached.
+			mgr->UnequipObject(a_actor, a_object, nullptr, 1, nullptr, false, true, false, true);
 		}
 	}
 
@@ -363,6 +368,7 @@ namespace VE
 			             "or camera behaves oddly");
 		}
 		MusicCatalog::Get().Refresh(Settings::Get());
+		HUDGate::Get().Register();
 		BuildSongView();
 		LDACatalog::Get().WarmIntroCache();
 	}
@@ -370,27 +376,55 @@ namespace VE
 	void Showcase::BuildSongView()
 	{
 		songView.clear();
-		if (DancePlayback::Get().Available() && !LDACatalog::Get().Entries().empty()) {
+		const auto& classicSongs = GoroshiCatalog::Get().Entries();
+		std::error_code ec;
+		const bool classicAnims =
+			std::filesystem::is_directory("Data\\meshes\\actors\\character\\animations\\Lets_dance_again", ec) ||
+			std::filesystem::is_directory("..\\Data\\meshes\\actors\\character\\animations\\Lets_dance_again", ec);
+		const bool hasLdaR = DancePlayback::Get().Available() && !LDACatalog::Get().Entries().empty();
+		const bool hasClassic = classicAnims && !classicSongs.empty();
+		if (hasLdaR) {
 			danceMode = DanceMode::kLdaR;
 			songView = LDACatalog::Get().Entries();
-		} else if (!GoroshiCatalog::Get().Entries().empty()) {
+		} else if (hasClassic) {
 			danceMode = DanceMode::kGoroshi;
-			songView.reserve(GoroshiCatalog::Get().Entries().size());
-			for (const auto& g : GoroshiCatalog::Get().Entries()) {
+		} else {
+			danceMode = DanceMode::kNone;
+		}
+		// Both catalogs are selectable in the menu: LDA:R OAR packages and
+		// the classic Lets Dance Again (FNIS / ldaNNN) animations.
+		if (hasClassic) {
+			songView.reserve(songView.size() + classicSongs.size());
+			for (const auto& g : classicSongs) {
 				LDASong view;
 				view.token = g.token;
 				view.title = g.title;
 				view.duration = g.duration;
 				view.packageKind = "fnis";
+				view.classic = true;
 				songView.push_back(std::move(view));
 			}
-		} else {
-			danceMode = DanceMode::kNone;
 		}
-		spdlog::info("[VictoryEncore] dance mode: {} ({} songs)",
-			danceMode == DanceMode::kLdaR ? "LDA:R Dance Studio" :
-				danceMode == DanceMode::kGoroshi ? "classic Lets Dance Again (FNIS)" : "none",
-			songView.size());
+		spdlog::info("[VictoryEncore] dance catalog: LDA:R={} classic={} ({} songs selectable)",
+			hasLdaR, hasClassic, songView.size());
+	}
+
+	Showcase::DanceMode Showcase::ActiveSongMode() const noexcept
+	{
+		return currentSong && currentSong->classic ? DanceMode::kGoroshi : DanceMode::kLdaR;
+	}
+
+	float Showcase::FinalizeIntro(float a_detected, float a_duration) const
+	{
+		// Intro is the kill-replay window. Audio analysis can return a
+		// 0.65 s intro (far too short for a killmove); give replays a minimum
+		// 3.5 s window when a plan exists, and cap at 15 s so the dance never
+		// waits too long. Always strictly inside the song.
+		const float maxIntro = (std::max)(0.0f, a_duration - 1.0f);
+		float intro = (std::clamp)(a_detected, 0.0f, maxIntro);
+		if (intro > 0.01f && intro < 3.5f) intro = (std::min)(3.5f, maxIntro);
+		if (intro > 15.0f) intro = 15.0f;
+		return intro;
 	}
 
 	void Showcase::OnSettingsChanged()
@@ -833,49 +867,47 @@ namespace VE
 		if (!lead) return;
 		const LDASong* song = nullptr;
 		currentGoroshi = nullptr;
-		// Custom music replaces the dance package's music.wav (LDA:R route only;
-		// the classic FNIS route has no clip/audio clock binding).
-		const bool customMusic = cfg.useCustomMusic && danceMode == DanceMode::kLdaR;
-		if (danceMode == DanceMode::kLdaR) {
-			const auto& catalog = LDACatalog::Get();
-			song = cfg.danceToken > 0
-				? catalog.ByToken(cfg.danceToken)
-				: catalog.PickRandom(lastDanceToken);
-			if (!song) {
-				spdlog::error("[VictoryEncore] no LDA:R dance packages found under '{}'; skipping showcase",
-					cfg.ldaRoot);
-				return;
-			}
-			currentFacialTrack = catalog.LoadFacial(*song);
-		} else if (danceMode == DanceMode::kGoroshi) {
-			const auto& catalog = GoroshiCatalog::Get();
-			currentGoroshi = cfg.danceToken > 0
-				? catalog.ByToken(cfg.danceToken)
-				: catalog.PickRandom(lastDanceToken);
-			if (!currentGoroshi) {
-				spdlog::error("[VictoryEncore] no classic Lets Dance Again songs found; skipping showcase");
-				return;
-			}
-			auto it = std::find_if(songView.begin(), songView.end(),
-				[&](const LDASong& v) { return v.token == currentGoroshi->token; });
-			if (it == songView.end()) return;
-			song = &*it;
-			currentFacialTrack = FacialTrack{};
-		} else {
+		currentFacialTrack = FacialTrack{};
+		if (songView.empty()) {
 			spdlog::error("[VictoryEncore] neither LDA (Dance Studio) nor classic Lets Dance Again "
 			              "is installed; skipping showcase");
 			return;
 		}
-		// Intro replay length: per-song audio-detected intro when enabled,
-		// otherwise the configured fixed duration - never longer than the song
-		// minus one second, so the replay cannot eat into the dance.
-		float intro = (std::clamp)(cfg.introReplaySeconds, 0.0f,
-			(std::max)(0.0f, song->duration - 1.0f));
-		if (cfg.detectSongIntro && danceMode == DanceMode::kLdaR) {
-			intro = (std::clamp)(LDACatalog::Get().IntroSeconds(*song, intro), 0.0f,
-				(std::max)(0.0f, song->duration - 1.0f));
+		if (cfg.danceToken > 0) {
+			auto it = std::find_if(songView.begin(), songView.end(),
+				[&](const LDASong& v) { return v.token == cfg.danceToken; });
+			if (it != songView.end()) song = &*it;
 		}
-		introEnd = intro;
+		if (!song) {
+			// Avoid repeating the last song when more than one is available.
+			static thread_local std::mt19937 rng{ std::random_device{}() };
+			std::vector<const LDASong*> pool;
+			for (const auto& v : songView) {
+				if (v.token != lastDanceToken) pool.push_back(&v);
+			}
+			if (pool.empty()) pool.push_back(&songView.front());
+			song = pool[std::uniform_int_distribution<std::size_t>(0, pool.size() - 1)(rng)];
+		}
+		const bool classic = song->classic;
+		if (classic) {
+			currentGoroshi = GoroshiCatalog::Get().ByToken(song->token);
+			if (!currentGoroshi) return;
+		} else {
+			const auto* lda = LDACatalog::Get().ByToken(song->token);
+			if (lda) currentFacialTrack = LDACatalog::Get().LoadFacial(*lda);
+		}
+		// Custom music replaces the dance package's music.wav (LDA:R route only;
+		// the classic FNIS route has no clip/audio clock binding).
+		const bool customMusic = cfg.useCustomMusic && !classic;
+
+		// Intro replay length: per-song audio-detected intro when enabled,
+		// otherwise the configured fixed duration. FinalizeIntro guarantees
+		// a usable replay window strictly inside the song.
+		float intro = cfg.introReplaySeconds;
+		if (cfg.detectSongIntro && !classic) {
+			intro = LDACatalog::Get().IntroSeconds(*song, intro);
+		}
+		introEnd = FinalizeIntro(intro, song->duration);
 		songDuration = song->duration;
 		currentSong = song;
 		lastDanceToken = song->token;
@@ -888,14 +920,10 @@ namespace VE
 		planIndex = 0;
 		musicTimer = 0.0f;
 		lastMusicPos = 0.0f;
-		// Victory starts directly in the dance phase: the choreography runs
-		// from the very first frame of the music and is never interrupted or
-		// restarted. The intro replays captured kill events in the current
-		// view; the vanilla idle / Cinemacam cinematic camera runs untouched.
-		phase = Phase::kDance;
+		// Phase boundary: [0, introEnd) is the intro (kill replay only, no
+		// OAR dance idle yet); [introEnd, songDuration) is the main song.
+		phase = (introEnd > 0.01f && !plan.empty()) ? Phase::kIntro : Phase::kDance;
 		phaseTime = 0.0f;
-		introReplayActive = false;
-		introSegmentStarted = false;
 
 		// 1-10 person formation: winners + configured dance partners are the
 		// add-order candidate pool; AddStagePerformers fixes the C actor first.
@@ -918,10 +946,10 @@ namespace VE
 			performers.pop_back();
 		}
 		AddStagePerformers(performers);
-		ApplyStageOptions();
-		// No camera takeover: dancing is treated as the vanilla idle state,
-		// so Skyrim's idle camera / Cinemacam's "Start When Idle" cinematic
-		// mode owns the shot. Input gating keeps the player idle.
+		CaptureStageBackup();
+		// Stage options (unequip weapons, TCL, AI, HUD) are applied at the
+		// intro -> dance transition so the winner keeps their weapon drawn
+		// for the kill-replay animations during the intro.
 		LockControls();
 
 		bool playing = false;
@@ -935,7 +963,7 @@ namespace VE
 			}
 		}
 		if (!playing) {
-			playing = danceMode == DanceMode::kGoroshi
+			playing = classic
 				? GoroshiAudio::Get().Load(*currentGoroshi) && GoroshiAudio::Get().Play(cfg.VolumeRatio())
 				: LDAAudio::Get().Load(LDACatalog::Get().MusicPath(*song)) &&
 				  LDAAudio::Get().Play(cfg.VolumeRatio());
@@ -948,7 +976,7 @@ namespace VE
 		// itself (not the dance package's music) so the intro replay ends
 		// exactly when the custom intro ends. Falls back to the dance
 		// package's detected intro when the custom track yields no cue.
-		if (customMusic && playing && cfg.detectSongIntro) {
+		if (customMusic && cfg.detectSongIntro) {
 			if (const auto* track = MusicCatalog::Get().Select(cfg.customMusicFile)) {
 				float intro = track->cue.detected ? track->cue.introEnd : 0.0f;
 				if (intro <= 0.01f) {
@@ -959,28 +987,31 @@ namespace VE
 					} catch (...) {
 					}
 				}
-				if (intro > 0.01f && intro < songDuration - 0.25f) {
-					introEnd = (std::clamp)(intro, 0.0f, (std::max)(0.0f, songDuration - 1.0f));
+				if (intro > 0.01f) {
+					introEnd = FinalizeIntro(intro, songDuration);
 					BuildMontagePlan(introEnd);
 					planIndex = 0;
+					phase = (introEnd > 0.01f && !plan.empty()) ? Phase::kIntro : Phase::kDance;
 					spdlog::info("[VictoryEncore] custom track intro: {:.2f}s; replay plan rebuilt", introEnd);
 				}
 			}
 		}
-		// Dance starts with the music: the clock is driven by the audio
-		// position every frame, so the intro never delays the choreography.
-		BeginDanceStage();
-		if (introEnd > 0.01f) {
-			// Intro: replay the winner's kill actions in the current view
-			// while the cinematic orbit keeps framing the dancer.
-			introReplayActive = true;
+		// Only the main song starts the OAR dance idle. The intro window is
+		// reserved exclusively for the captured enemy-kill replays.
+		if (phase == Phase::kDance) {
+			BeginDanceStage();
+			ApplyStageOptions();
 		}
+		// Now-playing HUD: dance song title, or "Default Music" when
+		// VictoryEncore's custom/default music replaces the dance track.
+		SMFMenu::SetNowPlaying(customMusic ? I18n::T(I18n::Str::DefaultMusic) : song->title.c_str());
 
 		spdlog::info("[VictoryEncore] SHOWCASE START: winners={} lead='{}' npcMode={} kills={} "
-		             "song='{}' token={} mode={} intro={:.2f}s duration={:.2f}s segments={} dancers={} "
-		             "facial={} customMusic={}",
+		             "song='{}' token={} mode={} phase={} intro=[0.00,{:.2f})s duration={:.2f}s "
+		             "segments={} dancers={} facial={} customMusic={}",
 			a_winners.size(), lead->GetName(), npcMode, killCount, song->title, song->token,
-			danceMode == DanceMode::kLdaR ? "LDA:R" : "FNIS",
+			classic ? "FNIS" : "LDA:R",
+			phase == Phase::kIntro ? "INTRO" : "DANCE",
 			introEnd, songDuration, plan.size(), stagePerformers.size(),
 			currentFacialTrack.Valid(), customMusic);
 	}
@@ -1101,6 +1132,19 @@ namespace VE
 				actor->SetPosition(backup.position, true);
 				actor->SetCollision(backup.collision);
 				actor->EnableAI(backup.aiEnabled);
+				if (backup.hasCharController) {
+					if (auto* cc = actor->GetCharController()) {
+						if (backup.ccNoSim) cc->flags.set(RE::CHARACTER_FLAGS::kNoSim);
+						else cc->flags.reset(RE::CHARACTER_FLAGS::kNoSim);
+						if (backup.ccNoCharacterCollisions)
+							cc->flags.set(RE::CHARACTER_FLAGS::kNoCharacterCollisions);
+						else cc->flags.reset(RE::CHARACTER_FLAGS::kNoCharacterCollisions);
+						if (backup.ccNotPushable)
+							cc->flags.set(RE::CHARACTER_FLAGS::kNotPushablePermanent);
+						else cc->flags.reset(RE::CHARACTER_FLAGS::kNotPushablePermanent);
+						cc->gravity = backup.ccGravity;
+					}
+				}
 			}
 		}
 		stageBackup.clear();
@@ -1114,9 +1158,8 @@ namespace VE
 		stagePerformers.clear();
 	}
 
-	void Showcase::ApplyStageOptions()
+	void Showcase::CaptureStageBackup()
 	{
-		const auto& cfg = Settings::Get();
 		stageBackup.clear();
 		for (const auto& handle : stagePerformers) {
 			auto* actor = handle.get();
@@ -1126,8 +1169,35 @@ namespace VE
 			b.position = actor->GetPosition();
 			b.collision = actor->HasCollision();
 			b.aiEnabled = actor->IsAIEnabled();
+			if (auto* cc = actor->GetCharController()) {
+				b.hasCharController = true;
+				b.ccNoSim = cc->flags.any(RE::CHARACTER_FLAGS::kNoSim);
+				b.ccNoCharacterCollisions = cc->flags.any(RE::CHARACTER_FLAGS::kNoCharacterCollisions);
+				b.ccNotPushable = cc->flags.any(RE::CHARACTER_FLAGS::kNotPushablePermanent);
+				b.ccGravity = cc->gravity;
+			}
 			stageBackup.push_back(b);
-			if (cfg.useTCL) actor->SetCollision(false);
+		}
+	}
+
+	void Showcase::ApplyStageOptions()
+	{
+		const auto& cfg = Settings::Get();
+		if (stageBackup.empty()) CaptureStageBackup();
+		for (const auto& handle : stagePerformers) {
+			auto* actor = handle.get();
+			if (!actor) continue;
+			if (cfg.useTCL) {
+				// TCL in Skyrim = no collision + no character controller
+				// simulation/gravity; prevents feet clipping through ground.
+				actor->SetCollision(false);
+				if (auto* cc = actor->GetCharController()) {
+					cc->flags.set(RE::CHARACTER_FLAGS::kNoSim,
+						RE::CHARACTER_FLAGS::kNoCharacterCollisions,
+						RE::CHARACTER_FLAGS::kNotPushablePermanent);
+					cc->gravity = 0.0f;
+				}
+			}
 			if (cfg.toggleAI) actor->EnableAI(false);
 			if (cfg.unequipWeapons) {
 				if (auto* right = static_cast<RE::TESBoundObject*>(actor->GetEquippedObject(false))) {
@@ -1142,14 +1212,17 @@ namespace VE
 			}
 			if (cfg.unequipShield) {
 				if (auto* left = actor->GetEquippedEntryData(true)) {
-					if (auto* arm = left->object->As<RE::TESObjectARMO>()) {
-						if (arm->HasKeywordString("WeapTypeShield")) {
-							UnequipSlot(actor, arm);
+					if (left->object) {
+						if (auto* arm = left->object->As<RE::TESObjectARMO>()) {
+							if (arm->HasKeywordString("WeapTypeShield")) {
+								UnequipSlot(actor, arm);
+							}
 						}
 					}
 				}
 			}
 		}
+		HUDGate::Get().Configure(cfg.toggleMenus, cfg.toggleNotifications);
 	}
 
 	const void* Showcase::CharacterInstance(RE::Actor* a_actor) const
@@ -1172,7 +1245,7 @@ namespace VE
 	{
 		if (!currentSong) return;
 		LockControls();
-		if (danceMode == DanceMode::kGoroshi) {
+		if (ActiveSongMode() == DanceMode::kGoroshi) {
 			// Classic FNIS route: ldaNNN graph events drive the full authored
 			// choreography from the working mod; no OAR session is involved.
 			TriggerGoroshiDance();
@@ -1211,8 +1284,8 @@ namespace VE
 		if (!gate.Install()) return;
 		gate.SetOwned(true);
 		controlsLocked = true;
-		MarkIdleCamera();
-		spdlog::info("[VictoryEncore] player input gated for showcase (idle camera state)");
+		LDACameraController::Get().StartFreeCamera();
+		spdlog::info("[VictoryEncore] player input gated for showcase (free camera, 5s idle hand-back)");
 	}
 
 	void Showcase::UnlockControls()
@@ -1237,14 +1310,14 @@ namespace VE
 
 	float Showcase::MusicPosition() const noexcept
 	{
-		return danceMode == DanceMode::kGoroshi
+		return ActiveSongMode() == DanceMode::kGoroshi
 			? GoroshiAudio::Get().Position()
 			: LDAAudio::Get().Position();
 	}
 
 	bool Showcase::MusicPlaying() const noexcept
 	{
-		return danceMode == DanceMode::kGoroshi
+		return ActiveSongMode() == DanceMode::kGoroshi
 			? GoroshiAudio::Get().IsPlaying()
 			: LDAAudio::Get().IsPlaying();
 	}
@@ -1257,12 +1330,13 @@ namespace VE
 
 	void Showcase::ClearDance()
 	{
-		if (danceMode != DanceMode::kGoroshi) {
+		if (ActiveSongMode() != DanceMode::kGoroshi) {
 			DancePlayback::Get().Stop();
 			LDAAnimationClock::Get().Stop();
 		}
 		danceClockTargets.clear();
 		LDAFacialController::Get().Stop();
+		SMFMenu::SetNowPlaying(nullptr);
 		UnlockControls();
 		for (const auto& handle : stagePerformers) {
 			if (auto* actor = handle.get(); actor && !actor->IsDead()) {
@@ -1296,18 +1370,17 @@ namespace VE
 		// Plays in the current view: the camera stays where it is (no
 		// follow/refocus), the winner plays their killing animation.
 		target->NotifyAnimationGraph(RE::BSFixedString(item.event.c_str()));
-		spdlog::info("[VictoryEncore] replay segment {}/{}: {}{} on winner '{}'",
-			a_index + 1, plan.size(),
+		spdlog::info("[VictoryEncore] intro replay segment {}/{} at {:.2f}s: {}{} on killer '{}'{}",
+			a_index + 1, plan.size(), musicTimer,
 			item.kill ? "[kill] " : item.finisher ? "[finisher] " : "[attack] ",
-			item.event, target->GetName());
+			item.event, target->GetName(),
+			item.victim.get() ? item.victim.get()->GetName() : "");
 	}
 
 	void Showcase::StartFadeOut()
 	{
 		phase = Phase::kFadeOut;
 		phaseTime = 0.0f;
-		introReplayActive = false;
-		introSegmentStarted = false;
 		StopMusic();
 		ClearDance();
 		ClearStagePerformers();
@@ -1319,8 +1392,6 @@ namespace VE
 
 	void Showcase::Abort()
 	{
-		introReplayActive = false;
-		introSegmentStarted = false;
 		StopMusic();
 		ClearDance();
 		ClearStagePerformers();
@@ -1343,6 +1414,8 @@ namespace VE
 
 	void Showcase::RestoreCamera()
 	{
+		LDACameraController::Get().Stop();
+		HUDGate::Get().Restore();
 		if (idleCameraSaved) {
 			if (auto* cam = RE::PlayerCamera::GetSingleton()) {
 				cam->allowAutoVanityMode = savedAllowAutoVanity;
@@ -1353,6 +1426,10 @@ namespace VE
 
 	void Showcase::MarkIdleCamera()
 	{
+		// While the free camera owns the shot, do not force the idle timer:
+		// after 5 s without camera input the free camera hands back and this
+		// mark lets vanilla idle / Cinemacam cinematic mode take over.
+		if (LDACameraController::Get().IsFree()) return;
 		auto* cam = RE::PlayerCamera::GetSingleton();
 		if (!cam) return;
 		if (!idleCameraSaved) {
@@ -1381,11 +1458,11 @@ namespace VE
 	// Interactive scene keys, active ONLY while a show or preview runs.
 	//   Space        : end the scene (stop music, unlock controls, release camera)
 	//   Numpad +/-   : volume ±5% (hold to repeat every 160 ms)
-	// No camera control: dancing counts as vanilla idle so Skyrim's idle
-	// camera or Cinemacam's "Start When Idle" cinematic mode owns the shot.
-	// SessionInputGate zeroes the player's movement/look vectors so the
-	// dancer stays idle; keys are polled raw (GetAsyncKeyState) without
-	// touching the ControlMap, which is what crashed other input sinks.
+	// Free camera owns the shot at first; after 5 s without camera input it
+	// hands back to vanilla idle / Cinemacam's "Start When Idle" cinematic
+	// mode. SessionInputGate zeroes the player's movement/look vectors and
+	// swallows mouse clicks so the dancer stays idle; keys are polled raw
+	// (GetAsyncKeyState) without touching the ControlMap.
 	void Showcase::HandleSceneHotkeys(float a_delta)
 	{
 		const bool sceneActive = phase != Phase::kIdle || previewMode;
@@ -1426,6 +1503,44 @@ namespace VE
 		volMinusWasDown = minus;
 	}
 
+	void Showcase::UpdateIntro(float a_delta)
+	{
+		phaseTime += a_delta;
+		// Master clock = audio position; falls back to frame time once the
+		// audio stops advancing so the intro can never stall.
+		const float pos = MusicPosition();
+		if (pos > lastMusicPos + 0.0005f) musicTimer = pos;
+		else musicTimer += a_delta;
+		lastMusicPos = pos;
+
+		LDACameraController::Get().Update(a_delta);
+		MarkIdleCamera();
+
+		// Strictly inside [0, introEnd): fire every scheduled enemy-kill
+		// replay whose start time has been reached. Dance playback is NOT
+		// running in this phase, so replays cannot be evicted by OAR idle.
+		if (segmentTimes.size() == plan.size()) {
+			while (planIndex < plan.size() && musicTimer >= segmentTimes[planIndex]) {
+				TriggerSegment(planIndex);
+				++planIndex;
+			}
+		}
+		if (musicTimer >= introEnd || !MusicPlaying()) EndIntro();
+	}
+
+	void Showcase::EndIntro()
+	{
+		spdlog::info("[VictoryEncore] INTRO -> MAIN SONG at {:.2f}s (window was [0.00,{:.2f})s): "
+		             "enemy kill replay off, starting dance", musicTimer, introEnd);
+		phase = Phase::kDance;
+		phaseTime = 0.0f;
+		plan.clear();
+		segmentTimes.clear();
+		planIndex = 0;
+		BeginDanceStage();
+		ApplyStageOptions();
+	}
+
 	void Showcase::UpdateDance(float a_delta)
 	{
 		phaseTime += a_delta;
@@ -1440,43 +1555,13 @@ namespace VE
 			musicTimer += a_delta;
 		}
 		lastMusicPos = pos;
-		if (danceMode == DanceMode::kLdaR) {
+		if (ActiveSongMode() == DanceMode::kLdaR) {
 			LDAAnimationClock::Get().SetSeconds(musicTimer);
-			// During the intro the winner plays kill animations, which
-			// legitimately evicts the dance clip; do not fight those replays.
-			DancePlayback::Get().Update(a_delta, danceClockTargets, !introReplayActive);
+			DancePlayback::Get().Update(a_delta, danceClockTargets, true);
 		}
-		// Intro: the enabled winner replays their own kill animation in the
-		// current view; everyone else keeps dancing, and the dance is
-		// re-asserted on the winners when the intro ends.
-		if (introReplayActive) {
-			if (!introSegmentStarted) {
-				if (planIndex < plan.size()) TriggerSegment(planIndex);
-				introSegmentStarted = true;
-			}
-			if (!plan.empty() && segmentTimes.size() == plan.size()) {
-				while (planIndex + 1 < plan.size() && musicTimer >= segmentTimes[planIndex + 1]) {
-					++planIndex;
-					TriggerSegment(planIndex);
-				}
-			}
-			if (musicTimer >= introEnd) {
-				introReplayActive = false;
-				if (danceMode == DanceMode::kLdaR) {
-					// Hand every dancer back to the OAR dance idle at the
-					// current music position; the clock was never stopped.
-					for (const auto& handle : stagePerformers) {
-						if (auto* actor = handle.get(); actor && !actor->IsDead()) {
-							DancePlayback::Get().KickIdle(actor);
-						}
-					}
-				}
-				spdlog::info("[VictoryEncore] intro ended at {:.2f}s: winner kill replay off, "
-				             "dance continues", musicTimer);
-			}
-		}
+		LDACameraController::Get().Update(a_delta);
 		MarkIdleCamera();
-		if (danceMode == DanceMode::kLdaR) {
+		if (ActiveSongMode() == DanceMode::kLdaR) {
 			for (const auto& handle : stagePerformers) {
 				if (auto* actor = handle.get(); actor && !actor->IsDead()) {
 					LDAFacialController::Get().Update(musicTimer, actor);
@@ -1492,6 +1577,9 @@ namespace VE
 	void Showcase::TickPhase(float a_delta, RE::Actor*)
 	{
 		switch (phase) {
+		case Phase::kIntro:
+			UpdateIntro(a_delta);
+			break;
 		case Phase::kDance:
 			UpdateDance(a_delta);
 			break;
@@ -1516,28 +1604,20 @@ namespace VE
 		if (phase != Phase::kIdle) Abort();
 		ResolveForms();
 		const GoroshiSong* gs = nullptr;
-		const LDASong* song = nullptr;
-		if (danceMode == DanceMode::kGoroshi) {
+		const auto it = std::find_if(songView.begin(), songView.end(),
+			[&](const LDASong& v) { return v.token == a_token; });
+		if (it == songView.end()) {
+			spdlog::warn("[VictoryEncore] preview song token {} not found", a_token);
+			return;
+		}
+		const LDASong* song = &*it;
+		currentFacialTrack = FacialTrack{};
+		if (song->classic) {
 			gs = GoroshiCatalog::Get().ByToken(a_token);
-			if (!gs) {
-				spdlog::warn("[VictoryEncore] preview song token {} not found", a_token);
-				return;
-			}
-			if (!GoroshiAudio::Get().Load(*gs)) return;
-			auto it = std::find_if(songView.begin(), songView.end(),
-				[&](const LDASong& v) { return v.token == a_token; });
-			if (it == songView.end()) return;
-			song = &*it;
-			currentFacialTrack = FacialTrack{};
+			if (!gs || !GoroshiAudio::Get().Load(*gs)) return;
 		} else {
-			const auto& catalog = LDACatalog::Get();
-			song = catalog.ByToken(a_token);
-			if (!song) {
-				spdlog::warn("[VictoryEncore] preview song token {} not found", a_token);
-				return;
-			}
-			if (!LDAAudio::Get().Load(catalog.MusicPath(*song))) return;
-			currentFacialTrack = catalog.LoadFacial(*song);
+			if (!LDAAudio::Get().Load(LDACatalog::Get().MusicPath(*song))) return;
+			currentFacialTrack = LDACatalog::Get().LoadFacial(*song);
 		}
 		previewMode = true;
 		previewToken = a_token;
@@ -1551,13 +1631,12 @@ namespace VE
 		segmentTimes.clear();
 		planIndex = 0;
 		introEnd = 0.0f;
-		introReplayActive = false;
-		introSegmentStarted = false;
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
-		// Preview: dancing counts as vanilla idle; no camera takeover.
+		CaptureStageBackup();
 		BeginDanceStage();
-		const bool playing = danceMode == DanceMode::kGoroshi
+		ApplyStageOptions();
+		const bool playing = song->classic
 			? GoroshiAudio::Get().Play(Settings::Get().VolumeRatio())
 			: LDAAudio::Get().Play(Settings::Get().VolumeRatio());
 		if (!playing) {
@@ -1568,9 +1647,10 @@ namespace VE
 		phaseTime = 0.0f;
 		musicTimer = 0.0f;
 		lastMusicPos = 0.0f;
+		SMFMenu::SetNowPlaying(song->title.c_str());
 		spdlog::info("[VictoryEncore] SONG PREVIEW: '{}' token={} mode={} duration={:.2f}s",
 			song->title, song->token,
-			danceMode == DanceMode::kLdaR ? "LDA:R" : "FNIS", song->duration);
+			song->classic ? "FNIS" : "LDA:R", song->duration);
 	}
 
 	void Showcase::StopPreview()
@@ -1578,8 +1658,6 @@ namespace VE
 		if (!previewMode) return;
 		previewMode = false;
 		previewToken = 0;
-		introReplayActive = false;
-		introSegmentStarted = false;
 		plan.clear();
 		segmentTimes.clear();
 		planIndex = 0;

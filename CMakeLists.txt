@@ -33,6 +33,8 @@ set(SOURCES
     src/LDAAudio.cpp
     src/LDAFacial.cpp
     src/LDAAnimationClock.cpp
+    src/LDACamera.cpp
+    src/HUDGate.cpp
     src/SessionInputGate.cpp
     src/MusicAnalyzer.cpp
     src/MusicCatalog.cpp

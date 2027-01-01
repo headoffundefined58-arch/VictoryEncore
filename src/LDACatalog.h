@@ -69,6 +69,7 @@ namespace VE
 		std::string danceFemale{};
 		std::string danceMale{};
 		std::string oarSubmod{};   // OAR replacement submod name (DS_<token>)
+		bool        classic{ false }; // classic Lets Dance Again (FNIS / ldaNNN)
 
 		[[nodiscard]] bool HasCamera() const noexcept { return !cameraFile.empty(); }
 		[[nodiscard]] bool HasFacial() const noexcept { return !facialFile.empty(); }

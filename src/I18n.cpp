@@ -73,6 +73,8 @@ namespace
 		"Unassign",
 		"Assign NPC",
 		"Assign player",
+		"Default Music",
+		"Classic",
 	};
 
 	std::vector<std::string> g_languages{};
