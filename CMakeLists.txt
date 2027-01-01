@@ -31,7 +31,6 @@ set(SOURCES
     src/GoroshiAudio.cpp
     src/LDACatalog.cpp
     src/LDAAudio.cpp
-    src/LDACamera.cpp
     src/LDAFacial.cpp
     src/LDAAnimationClock.cpp
     src/SessionInputGate.cpp

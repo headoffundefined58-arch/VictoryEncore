@@ -197,7 +197,7 @@ namespace VE
 		float                                cYaw{ 0.0f };
 		// Victory intro: kill-replay events play in the current view while
 		// the dance itself runs from the first frame of the music and is
-		// never restarted. The idle cinematic camera frames the dancer.
+		// never restarted. Vanilla idle / Cinemacam cinematic camera is untouched.
 		bool                                 introReplayActive{ false };
 		bool                                 introSegmentStarted{ false };
 
@@ -223,6 +223,8 @@ namespace VE
 		RE::BGSKeyword*                      humanoidKeyword{ nullptr };
 
 		bool                                 controlsLocked{ false };
+		bool                                 idleCameraSaved{ false };
+		bool                                 savedAllowAutoVanity{ true };
 		bool                                 spaceWasDown{ false };
 		bool                                 volPlusWasDown{ false };
 		bool                                 volMinusWasDown{ false };
@@ -259,6 +261,9 @@ namespace VE
 		void ClearDance();
 		void LockControls();
 		void UnlockControls();
+		// Lets the vanilla idle camera (and Cinemacam's "Start When Idle"
+		// cinematic mode) treat the dancing player as idle.
+		void MarkIdleCamera();
 		void TriggerGoroshiDance();
 		void BuildSongView();
 		[[nodiscard]] float MusicPosition() const noexcept;

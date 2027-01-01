@@ -892,7 +892,7 @@ namespace VE
 		// Victory starts directly in the dance phase: the choreography runs
 		// from the very first frame of the music and is never interrupted or
 		// restarted. The intro replays captured kill events in the current
-		// view; the idle cinematic camera frames the dancer.
+		// view; the vanilla idle / Cinemacam cinematic camera runs untouched.
 		phase = Phase::kDance;
 		phaseTime = 0.0f;
 		introReplayActive = false;
@@ -920,12 +920,9 @@ namespace VE
 		}
 		AddStagePerformers(performers);
 		ApplyStageOptions();
-		// Dancing counts as idle: the independent idle cinematic camera
-		// replaces all camera control with a continuous 360-degree orbit
-		// around the C-position performer. Manual camera control is removed.
-		LDACameraController::Get().StartCinematic(
-			stagePerformers.empty() ? lead : stagePerformers.front().get());
-		// Gate input for the whole show so the dancer stays idle.
+		// No camera takeover: dancing is treated as the vanilla idle state,
+		// so Skyrim's idle camera / Cinemacam's "Start When Idle" cinematic
+		// mode owns the shot. Input gating keeps the player idle.
 		LockControls();
 
 		bool playing = false;
@@ -1211,7 +1208,8 @@ namespace VE
 		if (!gate.Install()) return;
 		gate.SetOwned(true);
 		controlsLocked = true;
-		spdlog::info("[VictoryEncore] player input gated for showcase (LDA:R policy)");
+		MarkIdleCamera();
+		spdlog::info("[VictoryEncore] player input gated for showcase (idle camera state)");
 	}
 
 	void Showcase::UnlockControls()
@@ -1307,7 +1305,6 @@ namespace VE
 		introReplayActive = false;
 		introSegmentStarted = false;
 		StopMusic();
-		LDACameraController::Get().Stop();
 		ClearDance();
 		ClearStagePerformers();
 		RestoreCamera();
@@ -1321,7 +1318,6 @@ namespace VE
 		introReplayActive = false;
 		introSegmentStarted = false;
 		StopMusic();
-		LDACameraController::Get().Stop();
 		ClearDance();
 		ClearStagePerformers();
 		RestoreCamera();
@@ -1343,7 +1339,28 @@ namespace VE
 
 	void Showcase::RestoreCamera()
 	{
-		LDACameraController::Get().Stop();
+		if (idleCameraSaved) {
+			if (auto* cam = RE::PlayerCamera::GetSingleton()) {
+				cam->allowAutoVanityMode = savedAllowAutoVanity;
+			}
+			idleCameraSaved = false;
+		}
+	}
+
+	void Showcase::MarkIdleCamera()
+	{
+		auto* cam = RE::PlayerCamera::GetSingleton();
+		if (!cam) return;
+		if (!idleCameraSaved) {
+			idleCameraSaved = true;
+			savedAllowAutoVanity = cam->allowAutoVanityMode;
+		}
+		// Dancing counts as standing idle: SessionInputGate zeroes all player
+		// movement/look vectors, so keep PlayerCamera's idle timer satisfied
+		// and let vanilla auto-vanity / Cinemacam cinematic mode take over.
+		// We never call SetState, ForceThirdPerson or touch cameraTarget.
+		cam->allowAutoVanityMode = true;
+		cam->idleTimer = (std::max)(cam->idleTimer, 30.0f);
 	}
 
 	void Showcase::ApplyVolumeDelta(int a_step)
@@ -1360,8 +1377,8 @@ namespace VE
 	// Interactive scene keys, active ONLY while a show or preview runs.
 	//   Space        : end the scene (stop music, unlock controls, release camera)
 	//   Numpad +/-   : volume ±5% (hold to repeat every 160 ms)
-	// Manual camera control has been removed: dancing counts as idle and the
-	// independent idle cinematic camera owns the shot for the whole scene.
+	// No camera control: dancing counts as vanilla idle so Skyrim's idle
+	// camera or Cinemacam's "Start When Idle" cinematic mode owns the shot.
 	// SessionInputGate zeroes the player's movement/look vectors so the
 	// dancer stays idle; keys are polled raw (GetAsyncKeyState) without
 	// touching the ControlMap, which is what crashed other input sinks.
@@ -1452,7 +1469,7 @@ namespace VE
 				             "dance continues", musicTimer);
 			}
 		}
-		LDACameraController::Get().Update(a_delta);
+		MarkIdleCamera();
 		if (danceMode == DanceMode::kLdaR) {
 			for (const auto& handle : stagePerformers) {
 				if (auto* actor = handle.get(); actor && !actor->IsDead()) {
@@ -1532,9 +1549,7 @@ namespace VE
 		introSegmentStarted = false;
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
-		// Preview: dancing counts as idle, so the idle cinematic camera
-		// orbits the dancing character; no manual camera control.
-		LDACameraController::Get().StartCinematic(player);
+		// Preview: dancing counts as vanilla idle; no camera takeover.
 		BeginDanceStage();
 		const bool playing = danceMode == DanceMode::kGoroshi
 			? GoroshiAudio::Get().Play(Settings::Get().VolumeRatio())
@@ -1563,7 +1578,6 @@ namespace VE
 		segmentTimes.clear();
 		planIndex = 0;
 		StopMusic();
-		LDACameraController::Get().Stop();
 		ClearDance();
 		ClearStagePerformers();
 		RestoreCamera();

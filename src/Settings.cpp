@@ -209,14 +209,11 @@ namespace VE
 		s.finisherPriority = GetBool(map, "bfinisherpriority", true);
 		s.useCorpseTarget = GetBool(map, "busecorpsetarget", false);
 		s.introReplaySeconds = GetFloat(map, "introreplayseconds", 6.0f);
-		s.idleCinematicCamera = GetBool(map, "bidlecinematiccamera", true);
-		s.cameraOrbitSpeed = GetFloat(map, "cameraorbitspeed", 18.0f);
 		s.ldaRoot = GetStr(map, "ldaroot", s.ldaRoot);
 
 		s.musicVolumePct = std::clamp(s.musicVolumePct, 0, 100);
 		s.victoryDelay = std::max(0.1f, s.victoryDelay);
 		s.enemySearchRadius = std::max(500.0f, s.enemySearchRadius);
-		s.cameraOrbitSpeed = std::clamp(s.cameraOrbitSpeed, 1.0f, 90.0f);
 		g_settings = s;
 		spdlog::info("[VictoryEncore] settings loaded: player={} follower={} npc={} volume={}%",
 			s.playerVictory, s.followerVictory, s.npcVictory, s.musicVolumePct);
@@ -269,8 +266,6 @@ namespace VE
 			{ "bfinisherpriority", s.finisherPriority ? "1" : "0" },
 			{ "busecorpsetarget", s.useCorpseTarget ? "1" : "0" },
 			{ "introreplayseconds", fmt::format("{:.1f}", s.introReplaySeconds) },
-			{ "bidlecinematiccamera", s.idleCinematicCamera ? "1" : "0" },
-			{ "cameraorbitspeed", fmt::format("{:.1f}", s.cameraOrbitSpeed) },
 			{ "ldaroot", s.ldaRoot },
 		};
 
