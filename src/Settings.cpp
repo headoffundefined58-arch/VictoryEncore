@@ -167,7 +167,7 @@ namespace VE
 		}
 		s.danceToken = GetInt(map, "dancetoken", 0);
 
-		s.maxDancers = std::clamp(GetInt(map, "maxdancers", 5), 1,
+		s.maxDancers = std::clamp(GetInt(map, "maxdancers", 10), 1,
 			static_cast<int>(Settings::kMaxDancerSlots));
 		s.unequipWeapons = GetBool(map, "bunequipweapons", true);
 		s.unequipShield = GetBool(map, "bunequipshield", true);

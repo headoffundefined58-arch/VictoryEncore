@@ -45,7 +45,7 @@ namespace VE
 		// (victory triggers), dance selection and preview live in the SKSE menu.
 
 		// Troupe / stage settings (SMF menu).
-		int                                         maxDancers{ 5 };
+		int                                         maxDancers{ 10 };
 		bool                                        unequipWeapons{ true };
 		bool                                        unequipShield{ true };
 		bool                                        useTCL{ false };

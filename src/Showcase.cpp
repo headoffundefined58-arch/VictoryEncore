@@ -219,76 +219,16 @@ namespace VE
 		return fallback;
 	}
 
-	// ---- LDA-R performer slots (PerformanceActors.h / ActorManager.h) -----
-	// Any character may occupy a slot: the player themselves, followers or
-	// any NPC around. Assigning only stores a handle (no control-map, AI or
-	// position change), so it is safe to do directly from menu callbacks.
+	// ---- 1-10 person dance formation preset -----
+	// Slot order is the add order: the player is fixed at C, companions join
+	// in add order and approach C one by one to arrange around it. Assigning
+	// only stores a handle (no control-map, AI or position change), so it is
+	// safe to do directly from menu callbacks.
 
 	bool SlotUsable(RE::Actor* a_actor)
 	{
 		return a_actor && a_actor->GetParentCell() && !a_actor->IsDeleted() &&
 		       !a_actor->IsDisabled() && !a_actor->IsDead();
-	}
-
-	// LDA-R Capture(a): cell + world + absolute position + angle.
-	Showcase::ActorPlacement CaptureActor(RE::Actor* a_actor)
-	{
-		if (!a_actor || !a_actor->GetParentCell()) return {};
-		return {
-			a_actor->GetParentCell()->GetFormID(),
-			a_actor->GetWorldspace() ? a_actor->GetWorldspace()->GetFormID() : 0,
-			a_actor->GetPosition(),
-			a_actor->GetAngle(),
-			true
-		};
-	}
-
-	bool SameSpace(RE::FormID a, RE::FormID b)
-	{
-		if (a == b) return true;
-		auto* ca = RE::TESForm::LookupByID<RE::TESObjectCELL>(a);
-		auto* cb = RE::TESForm::LookupByID<RE::TESObjectCELL>(b);
-		if (!ca || !cb) return false;
-		const auto* wa = ca->GetRuntimeData().worldSpace;
-		const auto* wb = cb->GetRuntimeData().worldSpace;
-		return wa && wa == wb;
-	}
-
-	// LDA-R Move(a, p): exact CommonLibSSE-NG TESObjectREFR::MoveTo_Impl ABI
-	// and Address Library IDs (56227 / 56626) so cross-cell destinations
-	// keep their cell/world; same-cell uses SetPosition + SetAngle.
-	bool MoveActorToPlacement(RE::Actor* a_actor, const Showcase::ActorPlacement& p)
-	{
-		auto* cell = RE::TESForm::LookupByID<RE::TESObjectCELL>(p.cell);
-		auto* world = p.world ? RE::TESForm::LookupByID<RE::TESWorldSpace>(p.world) : nullptr;
-		if (!a_actor || !cell || (p.world && !world) || !p.valid) return false;
-		if (!std::isfinite(p.position.x) || !std::isfinite(p.position.y) ||
-			!std::isfinite(p.position.z)) return false;
-		if (a_actor->GetParentCell() != cell) {
-			using Fn = void (*)(RE::TESObjectREFR*, const RE::ObjectRefHandle&,
-				RE::TESObjectCELL*, RE::TESWorldSpace*, const RE::NiPoint3&,
-				const RE::NiPoint3&);
-			static REL::Relocation<Fn> move{ RELOCATION_ID(56227, 56626) };
-			RE::ObjectRefHandle target{};
-			move(a_actor, target, cell, world, p.position, p.angle);
-			return a_actor->GetParentCell() == cell;
-		}
-		a_actor->SetPosition(p.position, true);
-		a_actor->SetRotationZ(p.angle.z);
-		return true;
-	}
-
-	void Showcase::FixCameraAnchor()
-	{
-		if (cameraAnchorSlot >= 0 && cameraAnchorSlot < kActorSlots &&
-			SlotActor(cameraAnchorSlot)) return;
-		for (int i = 0; i < kActorSlots; ++i) {
-			if (SlotActor(i)) {
-				cameraAnchorSlot = i;
-				return;
-			}
-		}
-		cameraAnchorSlot = 0;
 	}
 
 	void Showcase::AssignSlot(int a_index, RE::Actor* a_actor)
@@ -299,19 +239,16 @@ namespace VE
 			spdlog::info("[VictoryEncore] slot {} assignment rejected: actor unusable", a_index + 1);
 			return;
 		}
-		// One actor occupies at most one slot (LDA-R Duplicate check).
+		// One actor occupies at most one slot (duplicate check).
 		for (std::size_t i = 0; i < slotActors.size(); ++i) {
 			if (static_cast<int>(i) != a_index && slotActors[i] &&
 				slotActors[i].get().get() == a_actor) {
 				slotActors[i] = {};
-				slotPlacements[i] = {};
 			}
 		}
 		slotActors[static_cast<std::size_t>(a_index)] =
 			a_actor ? a_actor->GetHandle() : RE::ActorHandle{};
-		slotPlacements[static_cast<std::size_t>(a_index)] = {};
-		FixCameraAnchor();
-		spdlog::info("[VictoryEncore] slot {} assigned: {}", a_index + 1,
+		spdlog::info("[VictoryEncore] formation slot {} assigned: {}", a_index + 1,
 			a_actor ? a_actor->GetName() : "(unassigned)");
 	}
 
@@ -332,13 +269,12 @@ namespace VE
 	Showcase::ActorSnapshot Showcase::ActorManagementSnapshot() const
 	{
 		ActorSnapshot snap;
-		snap.cameraAnchor = cameraAnchorSlot;
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		for (int i = 0; i < kActorSlots; ++i) {
 			auto* actor = SlotActor(i);
 			snap.assigned[i] = actor != nullptr;
-			snap.placed[i] = slotPlacements[static_cast<std::size_t>(i)].valid;
 			if (actor) {
+				if (!snap.count) snap.centerSlot = i;
 				++snap.count;
 				snap.names[i] = actor->GetName();
 				if (actor == player) snap.hasPlayer = true;
@@ -774,7 +710,6 @@ namespace VE
 					cfg.ldaRoot);
 				return;
 			}
-			currentCameraTrack = catalog.LoadCamera(*song);
 			currentFacialTrack = catalog.LoadFacial(*song);
 		} else if (danceMode == DanceMode::kGoroshi) {
 			const auto& catalog = GoroshiCatalog::Get();
@@ -789,7 +724,6 @@ namespace VE
 				[&](const LDASong& v) { return v.token == currentGoroshi->token; });
 			if (it == songView.end()) return;
 			song = &*it;
-			currentCameraTrack = CameraTrack{};
 			currentFacialTrack = FacialTrack{};
 		} else {
 			spdlog::error("[VictoryEncore] neither LDA (Dance Studio) nor classic Lets Dance Again "
@@ -821,7 +755,8 @@ namespace VE
 		phase = Phase::kMontage;
 		phaseTime = 0.0f;
 
-		// Every winner dances; dance partners from the party join behind them.
+		// 1-10 person formation: winners + configured dance partners are the
+		// add-order candidate pool; AddStagePerformers fixes the C actor first.
 		std::vector<RE::NiPointer<RE::Actor>> performers;
 		for (auto* w : a_winners) {
 			if (w && !w->IsDead()) {
@@ -842,6 +777,9 @@ namespace VE
 		}
 		AddStagePerformers(performers);
 		ApplyStageOptions();
+		// Camera orbits the fixed C-position point of the final formation,
+		// throughout the intro replay and the dance — never a single dancer.
+		LDACameraController::Get().StartOrbit(cCenter, static_cast<int>(stagePerformers.size()));
 		// Gate input for the whole show (montage + dance), matching the
 		// LDA:R session policy where camera ownership implies input gating.
 		LockControls();
@@ -890,15 +828,14 @@ namespace VE
 			}
 		}
 		TriggerSegment(0);
-		IntroCamera(lead, 0.0f);
 
 		spdlog::info("[VictoryEncore] SHOWCASE START: winners={} lead='{}' npcMode={} kills={} "
 		             "song='{}' token={} mode={} intro={:.2f}s duration={:.2f}s segments={} dancers={} "
-		             "camera={} facial={} customMusic={}",
+		             "facial={} customMusic={}",
 			a_winners.size(), lead->GetName(), npcMode, killCount, song->title, song->token,
 			danceMode == DanceMode::kLdaR ? "LDA:R" : "FNIS",
 			introEnd, songDuration, plan.size(), stagePerformers.size(),
-			currentCameraTrack.Valid(), currentFacialTrack.Valid(), customMusic);
+			currentFacialTrack.Valid(), customMusic);
 	}
 
 	void Showcase::StartNPCShowcase(RE::Actor* a_killer)
@@ -909,70 +846,109 @@ namespace VE
 		StartShowcase(a_killer, true);
 	}
 
+	// 1-10 person battle formation preset:
+	//   * Player (or lead winner in NPC mode) is fixed at C.
+	//   * Companions are ordered by add order (formation slots), then winners,
+	//     then configured dance partners.
+	//   * Each companion approaches C with a staggered delay and stops on its
+	//     surrounding ring spot: first 6 at r=150, remaining (up to 9) at r=245.
 	void Showcase::AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors)
 	{
 		ClearStagePerformers();
-		FixCameraAnchor();
-		// LDA-R casting: manually assigned slots come first, in slot order;
-		// the winners passed in fill the remaining slots (no duplicates).
-		std::unordered_set<RE::Actor*> cast{};
-		std::vector<int> castSlot{};
-		for (int i = 0; i < kActorSlots; ++i) {
-			auto* actor = SlotActor(i);
-			if (actor && !cast.contains(actor)) {
-				castSlot.push_back(i);
-				stagePerformers.emplace_back(actor);
-				cast.insert(actor);
+		const auto& cfg = Settings::Get();
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		RE::Actor* centerActor = (!npcMode && player && !player->IsDead()) ? player : nullptr;
+		if (!centerActor) {
+			for (const auto& handle : a_actors) {
+				if (auto* a = handle.get(); a && !a->IsDead()) { centerActor = a; break; }
 			}
 		}
-		for (const auto& handle : a_actors) {
-			auto* actor = handle.get();
-			if (actor && !cast.contains(actor)) {
-				castSlot.push_back(-1);
-				stagePerformers.push_back(handle);
-				cast.insert(actor);
+		if (!centerActor) return;
+
+		const std::size_t limit = static_cast<std::size_t>((std::clamp)(cfg.maxDancers, 1, 10));
+		std::unordered_set<RE::Actor*> cast{ centerActor };
+		stagePerformers.push_back(RE::NiPointer<RE::Actor>{ centerActor });
+		const auto add = [&](RE::Actor* a_actor) {
+			if (!a_actor || a_actor->IsDead() || a_actor->IsDisabled()) return;
+			if (!cast.insert(a_actor).second) return;
+			if (stagePerformers.size() >= limit) return;
+			stagePerformers.push_back(RE::NiPointer<RE::Actor>{ a_actor });
+		};
+		for (int i = 0; i < kActorSlots; ++i) add(SlotActor(i));
+		for (const auto& handle : a_actors) add(handle.get());
+		if (!npcMode && cfg.addPartners) {
+			const auto followers = CollectFollowers();
+			for (const auto& name : cfg.dancePartners) {
+				for (const auto& handle : followers) {
+					auto* f = handle.get();
+					if (f && f->GetName() == name) add(f);
+				}
 			}
 		}
-		// LDA-R restage: restore each placed slot's absolute cell/world +
-		// position + angle (Move / SetPosition + SetAngle). Slots whose saved
-		// placement is in another cell require re-placement and keep their
-		// live position. Unplaced slots use the formation offset relative to
-		// the camera anchor actor's live position + heading.
-		auto* anchorActor = SlotActor(cameraAnchorSlot);
-		if (!anchorActor && !stagePerformers.empty()) anchorActor = stagePerformers.front().get();
-		for (std::size_t i = 0; i < stagePerformers.size(); ++i) {
+
+		// Fix C position: center actor stays at this absolute point.
+		cCenter = centerActor->GetPosition();
+		cYaw = centerActor->GetAngleZ();
+		centerActor->SetPosition(cCenter, true);
+		centerActor->SetRotationZ(cYaw);
+
+		// Build staggered approach queue in add order.
+		approachQueue.clear();
+		constexpr float kPi = 3.14159265358979323846f;
+		constexpr float kInnerRadius = 150.0f;
+		constexpr float kRingStep = 95.0f;
+		constexpr int   kRingCapacity = 6;
+		constexpr float kApproachDelay = 0.16f;
+		constexpr float kApproachDuration = 0.70f;
+		for (std::size_t i = 1; i < stagePerformers.size(); ++i) {
 			auto* actor = stagePerformers[i].get();
 			if (!actor) continue;
-			const int slot = castSlot[i];
-			if (slot >= 0 && slotPlacements[static_cast<std::size_t>(slot)].valid) {
-				const auto& p = slotPlacements[static_cast<std::size_t>(slot)];
-				if (SameSpace(actor->GetParentCell() ? actor->GetParentCell()->GetFormID() : 0, p.cell)) {
-					if (MoveActorToPlacement(actor, p)) {
-						spdlog::info("[VictoryEncore] slot {} restaged at ({:.0f}, {:.0f}, {:.0f})",
-							slot + 1, p.position.x, p.position.y, p.position.z);
-					}
-				} else {
-					spdlog::warn("[VictoryEncore] slot {} saved position in another cell — place again", slot + 1);
-				}
-				continue;
-			}
-			if (i == 0 || actor == anchorActor) continue;
-			if (anchorActor) {
-				const auto base = anchorActor->GetPosition();
-				const float rad = anchorActor->GetAngleZ() * 0.0174532925f;
-				const float sinA = std::sin(rad);
-				const float cosA = std::cos(rad);
-				const auto off = FormationAt(static_cast<int>(i));
-				const float nx = base.x + off.x * sinA + off.y * cosA;
-				const float ny = base.y + off.x * cosA - off.y * sinA;
-				actor->SetPosition(RE::NiPoint3{ nx, ny, base.z }, true);
-				actor->SetRotationZ(anchorActor->GetAngleZ() + off.angle);
-			}
+			const std::size_t order = i - 1;
+			const int ring = static_cast<int>(order / kRingCapacity);
+			const int slotInRing = static_cast<int>(order % kRingCapacity);
+			const float radius = kInnerRadius + static_cast<float>(ring) * kRingStep;
+			const float angleDeg = cYaw + 30.0f + static_cast<float>(ring) * 30.0f +
+				static_cast<float>(slotInRing) * (360.0f / static_cast<float>(kRingCapacity));
+			const float rad = angleDeg * kPi / 180.0f;
+			ApproachState st;
+			st.actor = stagePerformers[i];
+			st.startPos = actor->GetPosition();
+			st.targetPos = RE::NiPoint3{ cCenter.x + std::cos(rad) * radius,
+				cCenter.y + std::sin(rad) * radius, cCenter.z };
+			st.startYaw = actor->GetAngleZ();
+			st.targetYaw = angleDeg + 180.0f;
+			st.delay = static_cast<float>(order) * kApproachDelay;
+			st.duration = kApproachDuration;
+			approachQueue.push_back(std::move(st));
+		}
+		spdlog::info("[VictoryEncore] 1-10 formation built: count={} center='{}' at ({:.0f}, {:.0f}, {:.0f})",
+			stagePerformers.size(), centerActor->GetName(), cCenter.x, cCenter.y, cCenter.z);
+	}
+
+	void Showcase::UpdateFormationApproach(float a_delta)
+	{
+		if (approachQueue.empty()) return;
+		for (auto& st : approachQueue) {
+			if (st.done) continue;
+			auto* actor = st.actor.get();
+			if (!actor || actor->IsDead()) { st.done = true; continue; }
+			st.elapsed += a_delta;
+			if (st.elapsed < st.delay) continue;
+			const float t = (std::clamp)((st.elapsed - st.delay) / st.duration, 0.0f, 1.0f);
+			const float ease = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+			const RE::NiPoint3 pos = st.startPos + (st.targetPos - st.startPos) * ease;
+			actor->SetPosition(pos, true);
+			float deltaYaw = st.targetYaw - st.startYaw;
+			while (deltaYaw > 180.0f) deltaYaw -= 360.0f;
+			while (deltaYaw < -180.0f) deltaYaw += 360.0f;
+			actor->SetRotationZ(st.startYaw + deltaYaw * ease);
+			if (t >= 1.0f) st.done = true;
 		}
 	}
 
 	void Showcase::ClearStagePerformers()
 	{
+		approachQueue.clear();
 		for (const auto& backup : stageBackup) {
 			if (auto* actor = backup.actor.get(); actor && !actor->IsDead()) {
 				actor->SetPosition(backup.position, true);
@@ -1045,24 +1021,6 @@ namespace VE
 		return nullptr;
 	}
 
-	// LDA:R actor management model: the camera and choreography revolve around
-	// the dancer that was actually placed on stage (formation slot 1 / first
-	// stage performer), not the abstract winner reference.
-	RE::Actor* Showcase::DanceCameraTarget()
-	{
-		// LDA-R CameraAnchorSelection: the camera is anchored to the
-		// designated slot's actor (performers.camera.slot), not to whichever
-		// performer happens to be first in the troupe.
-		FixCameraAnchor();
-		if (auto* anchor = SlotActor(cameraAnchorSlot)) return anchor;
-		for (const auto& handle : stagePerformers) {
-			if (auto* actor = handle.get(); actor && !actor->IsDead()) {
-				return actor;
-			}
-		}
-		return winner.get();
-	}
-
 	void Showcase::BeginDanceStage()
 	{
 		if (!currentSong) return;
@@ -1070,7 +1028,6 @@ namespace VE
 		if (danceMode == DanceMode::kGoroshi) {
 			// Classic FNIS route: ldaNNN graph events drive the full authored
 			// choreography from the working mod; no OAR session is involved.
-			LDACameraController::Get().Start(&emptyCameraTrack, DanceCameraTarget());
 			TriggerGoroshiDance();
 			return;
 		}
@@ -1087,9 +1044,6 @@ namespace VE
 		// the DS_* OAR submod then replaces the vanilla standing idle with the
 		// full authored choreography, on every dancer.
 		DancePlayback::Get().Start(stagePerformers, currentSong->token);
-		LDACameraController::Get().Start(
-			currentCameraTrack.Valid() ? &currentCameraTrack : &emptyCameraTrack,
-			DanceCameraTarget());
 		if (currentFacialTrack.Valid()) {
 			LDAFacialController::Get().Start(&currentFacialTrack);
 		} else {
@@ -1177,24 +1131,9 @@ namespace VE
 		if (!target) target = winner.get();
 		if (!target) return;
 		target->NotifyAnimationGraph(RE::BSFixedString(item.event.c_str()));
-		introFocus = RE::NiPointer<RE::Actor>{ target };
 		spdlog::debug("[VictoryEncore] replay segment {}/{}: {}{} on {}",
 			a_index + 1, plan.size(), item.finisher ? "[finisher] " : "[attack] ",
 			item.event, target->GetName());
-	}
-
-	void Showcase::IntroCamera(RE::Actor* a_target, float a_montageTime)
-	{
-		auto* cam = RE::PlayerCamera::GetSingleton();
-		if (!cam || !a_target) return;
-		const auto base = a_target->GetPosition();
-		const RE::NiPoint3 focus{ base.x, base.y, base.z + 105.0f };
-		const float angle = a_montageTime * 0.30f + 0.8f;
-		const RE::NiPoint3 worldPos{ focus.x + std::cos(angle) * 175.0f,
-			focus.y + std::sin(angle) * 175.0f, focus.z + 45.0f };
-		LDACameraController::Get().ApplyPose(worldPos, focus - worldPos, 65.0f);
-		cam->cameraTarget = a_target->GetHandle();
-		cameraOwned = true;
 	}
 
 	void Showcase::StartFadeOut()
@@ -1208,7 +1147,6 @@ namespace VE
 		RestoreCamera();
 		spdlog::info("[VictoryEncore] showcase finished (npcMode={})", npcMode);
 		winner.reset();
-		introFocus.reset();
 		npcMode = false;
 	}
 
@@ -1223,7 +1161,6 @@ namespace VE
 		plan.clear();
 		segmentTimes.clear();
 		planIndex = 0;
-		introFocus.reset();
 		winner.reset();
 		npcMode = false;
 	}
@@ -1231,38 +1168,6 @@ namespace VE
 	void Showcase::RestoreCamera()
 	{
 		LDACameraController::Get().EndOwnership();
-		cameraSaved = false;
-		cameraOwned = false;
-	}
-
-	// LDA-R Place(i): Capture(player) -> Move(actor, placement).
-	// The player stands on the exact spot they want the actor to occupy;
-	// this captures that spot's cell/world + absolute position + angle and
-	// moves the slot occupant there (or records the player's own dance spot
-	// when the player occupies the slot). No synthetic +150 offset.
-	void Showcase::PlaceDancer(int a_index)
-	{
-		if (a_index < 0 || a_index >= kActorSlots) return;
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (!player || !SlotUsable(player)) return;
-		RE::Actor* occupant = SlotActor(a_index);
-		if (!occupant || !SlotUsable(occupant)) {
-			spdlog::info("[VictoryEncore] place: slot {} has no usable occupant", a_index + 1);
-			return;
-		}
-		const ActorPlacement spot = CaptureActor(player);
-		if (!spot.valid) return;
-		if (occupant != player) {
-			if (!MoveActorToPlacement(occupant, spot)) {
-				spdlog::warn("[VictoryEncore] slot {} placement rejected (destination unavailable)",
-					a_index + 1);
-				return;
-			}
-		}
-		slotPlacements[static_cast<std::size_t>(a_index)] = spot;
-		spdlog::info("[VictoryEncore] slot {} placed '{}' at ({:.0f}, {:.0f}, {:.0f}) cell={}",
-			a_index + 1, occupant->GetName(), spot.position.x, spot.position.y,
-			spot.position.z, spot.cell);
 	}
 
 	void Showcase::ApplyVolumeDelta(int a_step)
@@ -1279,7 +1184,8 @@ namespace VE
 	// Interactive scene keys, active ONLY while a show or preview runs.
 	//   Space        : end the scene (stop music, unlock controls, release camera)
 	//   Numpad +/-   : volume ±5% (hold to repeat every 160 ms)
-	//   W/S/A/D/R/F  : manual camera — handled inside LDACameraController::UpdateManual
+	//   W/S/A/D      : manual camera up/down/left/right (Q/E reserved)
+	//                  handled inside LDACameraController::UpdateManual
 	// Input-conflict policy: the SessionInputGate zeroes the player's movement
 	// vectors for the whole scene, so WASD never moves the player, and these
 	// keys are polled raw (GetAsyncKeyState) without touching the ControlMap,
@@ -1336,14 +1242,11 @@ namespace VE
 				TriggerSegment(planIndex);
 			}
 		}
-		if (auto* target = introFocus.get()) {
-			IntroCamera(target, montageTime);
-		}
 		if (montageTime >= introEnd) {
-			RestoreCamera();
 			// Intro replay may have overridden the dancer's graph with killmove /
 			// attack events; once the body of the song begins, hand every dancer
 			// to the LDA:R OAR session (faction + token + idle kick).
+			// The C-position 360 orbit stays active across the transition.
 			BeginDanceStage();
 			phase = Phase::kDance;
 			phaseTime = 0.0f;
@@ -1360,7 +1263,7 @@ namespace VE
 			LDAAnimationClock::Get().SetSeconds(musicTimer);
 			DancePlayback::Get().Update(a_delta);
 		}
-		LDACameraController::Get().Update(musicTimer, a_delta);
+		LDACameraController::Get().Update(a_delta);
 		if (danceMode == DanceMode::kLdaR) {
 			for (const auto& handle : stagePerformers) {
 				if (auto* actor = handle.get(); actor && !actor->IsDead()) {
@@ -1415,7 +1318,6 @@ namespace VE
 				[&](const LDASong& v) { return v.token == a_token; });
 			if (it == songView.end()) return;
 			song = &*it;
-			currentCameraTrack = CameraTrack{};
 			currentFacialTrack = FacialTrack{};
 		} else {
 			const auto& catalog = LDACatalog::Get();
@@ -1425,7 +1327,6 @@ namespace VE
 				return;
 			}
 			if (!LDAAudio::Get().Load(catalog.MusicPath(*song))) return;
-			currentCameraTrack = catalog.LoadCamera(*song);
 			currentFacialTrack = catalog.LoadFacial(*song);
 		}
 		previewMode = true;
@@ -1436,6 +1337,7 @@ namespace VE
 		lastDanceToken = a_token;
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
+		LDACameraController::Get().StartOrbit(cCenter, static_cast<int>(stagePerformers.size()));
 		BeginDanceStage();
 		const bool playing = danceMode == DanceMode::kGoroshi
 			? GoroshiAudio::Get().Play(Settings::Get().VolumeRatio())
@@ -1518,25 +1420,13 @@ namespace VE
 		if (const int slot = pendingFormationSlot.exchange(-1, std::memory_order_acq_rel); slot >= 0) {
 			LoadFormation(slot);
 		}
-		if (const int place = pendingPlaceDancer.exchange(-1, std::memory_order_acq_rel); place >= 0) {
-			PlaceDancer(place);
-		}
-		// LDA-R ActorManager requests (validated on the engine update thread).
+		// Formation preset requests (validated on the engine update thread).
 		if (const int packed = pendingActorAction.exchange(0, std::memory_order_acq_rel); packed != 0) {
 			const auto action = static_cast<ActorAction>(packed / 16);
 			const int slot = packed % 16;
 			switch (action) {
-			case ActorAction::Place:
-				PlaceDancer(slot);
-				break;
 			case ActorAction::Remove:
 				ClearSlot(slot);
-				break;
-			case ActorAction::Camera:
-				if (SlotActor(slot)) {
-					cameraAnchorSlot = slot;
-					spdlog::info("[VictoryEncore] camera anchor changed to slot {}", slot + 1);
-				}
 				break;
 			case ActorAction::Player:
 				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
@@ -1550,6 +1440,7 @@ namespace VE
 
 		clock += a_delta;
 		HandleSceneHotkeys(a_delta);
+		UpdateFormationApproach(a_delta);
 
 		// Liveness heartbeat: one line every 2 s while a show/preview runs.
 		// If these stop appearing, the main-thread tick path died.

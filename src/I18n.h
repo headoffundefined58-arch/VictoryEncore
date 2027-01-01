@@ -54,16 +54,11 @@ namespace VE
 			ActorManagementTitle,
 			Performers,
 			Empty,
-			CurrentPositionAtStart,
-			PlacedOnStage,
-			SetPosition,
-			ChangePosition,
-			CameraAnchor,
+			CenterSlot,
+			AroundCenter,
 			Unassign,
-			ReplaceNPC,
 			AssignNPC,
 			AssignPlayer,
-			BackToSetup,
 			Count
 		};
 

@@ -44,9 +44,6 @@ namespace VE
 		// map, actor positions, or AI state.
 		void RequestDismiss() { pendingDismiss.store(true, std::memory_order_release); }
 		void RequestLoadFormation(int a_slot) { pendingFormationSlot.store(a_slot, std::memory_order_release); }
-		// LDA-R actor management: place dancer slot a_index in front of the
-		// player, executed on the next main-thread frame.
-		void RequestPlaceDancer(int a_index) { pendingPlaceDancer.store(a_index, std::memory_order_release); }
 		[[nodiscard]] bool IsPreviewing() const noexcept { return previewMode; }
 		[[nodiscard]] int PreviewToken() const noexcept { return previewToken; }
 		[[nodiscard]] const std::vector<LDASong>& Songs() const noexcept;
@@ -65,12 +62,11 @@ namespace VE
 		void SetFormationAt(int a_index, const DancerOffset& a_offset);
 		[[nodiscard]] std::string DancerName(int a_index) const;
 
-		// LDA-R performer-slot model (PerformanceActors.h / ActorManager.h).
-		// MaxPerformers = 5. Any character (the player included) can occupy a
-		// slot; a slot's placement is an absolute cell/world + position +
-		// angle captured from the player's feet, and one slot is the camera
-		// anchor (CameraAnchorSelection).
-		static constexpr int kActorSlots = 5;
+		// 1-10 person dance formation preset.
+		// Slot order is the add order: the player (or lead winner in NPC mode)
+		// is fixed at the C position; companions join in add order and move
+		// one by one toward the C position to arrange around it.
+		static constexpr int kActorSlots = 10;
 		struct SlotCandidate
 		{
 			RE::ActorHandle handle{};
@@ -80,25 +76,14 @@ namespace VE
 		enum class ActorAction : int
 		{
 			None = 0,
-			Place,
 			Remove,
-			Camera,
 			Player,
-		};
-		struct ActorPlacement
-		{
-			RE::FormID   cell{ 0 };
-			RE::FormID   world{ 0 };
-			RE::NiPoint3 position{};
-			RE::NiPoint3 angle{};
-			bool         valid{ false };
 		};
 		struct ActorSnapshot
 		{
 			std::array<std::string, kActorSlots> names{};
 			std::array<bool, kActorSlots>        assigned{};
-			std::array<bool, kActorSlots>        placed{};
-			int                                  cameraAnchor{ 0 };
+			int                                  centerSlot{ 0 };
 			bool                                 hasPlayer{ false };
 			int                                  count{ 0 };
 		};
@@ -107,9 +92,8 @@ namespace VE
 		[[nodiscard]] RE::Actor* SlotActor(int a_index) const;
 		[[nodiscard]] std::vector<SlotCandidate> SlotCandidates() const;
 		[[nodiscard]] ActorSnapshot ActorManagementSnapshot() const;
-		[[nodiscard]] int CameraAnchorSlot() const noexcept { return cameraAnchorSlot; }
-		// Menu clicks run inside the input-dispatch chain; actor placement and
-		// cancellation touch game objects, so queue them for OnFrame.
+		// Menu clicks run inside the input-dispatch chain; queue actions that
+		// touch game objects for OnFrame.
 		void RequestActorAction(ActorAction a_action, int a_slot)
 		{
 			pendingActorAction.store(
@@ -126,9 +110,6 @@ namespace VE
 			kFadeOut,
 		};
 
-		// Which installed dance mod drives the showcase. Detected once at init:
-		// LDA (Dance Studio / LDA-R assets) when DanceStudioData forms resolve,
-		// otherwise the classic Lets Dance Again FNIS route.
 		enum class DanceMode
 		{
 			kNone,
@@ -153,6 +134,20 @@ namespace VE
 			bool                     aiEnabled{ true };
 		};
 
+		// One companion's staggered approach to its formation spot around C.
+		struct ApproachState
+		{
+			RE::NiPointer<RE::Actor> actor{};
+			RE::NiPoint3             startPos{};
+			RE::NiPoint3             targetPos{};
+			float                    startYaw{ 0.0f };
+			float                    targetYaw{ 0.0f };
+			float                    delay{ 0.0f };
+			float                    elapsed{ 0.0f };
+			float                    duration{ 0.75f };
+			bool                     done{ false };
+		};
+
 		Phase                                phase{ Phase::kIdle };
 		float                                clock{ 0.0f };
 		float                                lastHeartbeat{ 0.0f };
@@ -172,8 +167,6 @@ namespace VE
 		RE::NiPointer<RE::Actor>             lastFollowerKiller{};
 		RE::NiPointer<RE::Actor>             lastPartyKiller{};
 		RE::NiPointer<RE::Actor>             lastAllyCombatant{};
-		// Everyone who fought on the party side during the armed encounter;
-		// all of them are winners when the encounter clears.
 		bool                                 playerEngaged{ false };
 		std::unordered_set<RE::Actor*>       engagedFollowers{};
 		std::unordered_set<RE::Actor*>       engagedAllies{};
@@ -182,16 +175,13 @@ namespace VE
 		RE::NiPointer<RE::Actor>             winner{};
 		std::vector<RE::NiPointer<RE::Actor>> stagePerformers{};
 		std::vector<StageBackup>             stageBackup{};
-		// LDA-R slots: persistent manual assignments of any character
-		// (player included) to performer slot i. Survive showcases; a valid
-		// slot occupant is preferred when the next show casts its dancers.
+		// Persistent add-order list (up to 10). Slot order = companion order.
 		std::array<RE::ActorHandle, kActorSlots> slotActors{};
-		// LDA-R Capture(player): cell/world + absolute position + angle of
-		// the spot the player stood on when the slot was placed. Slot 0
-		// doubles as the stage anchor; later showcases restore these exact
-		// coordinates (Move / SetPosition + SetAngle).
-		std::array<ActorPlacement, kActorSlots> slotPlacements{};
-		int cameraAnchorSlot{ 0 };
+		std::vector<ApproachState>           approachQueue{};
+		// Fixed C-position point of the current final formation; the camera
+		// orbits this point, never an individual dancer.
+		RE::NiPoint3                         cCenter{};
+		float                                cYaw{ 0.0f };
 
 		std::unordered_set<std::string>      knownKillmoves{};
 		std::vector<CapturedAction>          plan{};
@@ -203,34 +193,16 @@ namespace VE
 		std::atomic<int>                     pendingPreviewRequest{ 0 };
 		std::atomic<bool>                    pendingDismiss{ false };
 		std::atomic<int>                     pendingFormationSlot{ -1 };
-		std::atomic<int>                     pendingPlaceDancer{ -1 };
 		std::atomic<int>                     pendingActorAction{ 0 };
 		int                                  lastDanceToken{ 0 };
 		DanceMode                            danceMode{ DanceMode::kNone };
 		std::vector<LDASong>                 songView{};
 		const LDASong*                       currentSong{ nullptr };
 		const GoroshiSong*                   currentGoroshi{ nullptr };
-		CameraTrack                          currentCameraTrack{};
-		CameraTrack                          emptyCameraTrack{};
 		FacialTrack                          currentFacialTrack{};
 		std::uint64_t                        danceEpoch{ 0 };
 
-		bool                                 cameraSaved{ false };
-		bool                                 cameraOwned{ false };
-		bool                                 savedFirstPerson{ false };
-		float                                savedWorldFOV{ 0.0f };
-		RE::ActorHandle                      savedCameraTarget{};
-		RE::NiPoint3                         savedTranslation{};
-		RE::NiQuaternion                     savedRotation{};
-		RE::NiPointer<RE::Actor>             introFocus{};
-
-		RE::BGSKeyword*                      humanoidKeyword{ nullptr };
-
 		bool                                 controlsLocked{ false };
-
-		// Interactive scene keys (active only while a show/preview runs):
-		// Space ends the scene, numpad +/- sets volume, camera keys are read
-		// by LDACameraController::UpdateManual.
 		bool                                 spaceWasDown{ false };
 		bool                                 volPlusWasDown{ false };
 		bool                                 volMinusWasDown{ false };
@@ -244,6 +216,7 @@ namespace VE
 		Showcase& operator=(const Showcase&) = delete;
 
 		void TickPhase(float a_delta, RE::Actor* a_centerActor);
+		void UpdateFormationApproach(float a_delta);
 		void LoadKillmoveTable();
 		void ResolveForms();
 		[[nodiscard]] const void* CharacterInstance(RE::Actor* a_actor) const;
@@ -260,9 +233,6 @@ namespace VE
 		void ApplyStageOptions();
 		void StartFadeOut();
 		void Abort();
-		RE::Actor* DanceCameraTarget();
-		void FixCameraAnchor();
-		void PlaceDancer(int a_index);
 		void HandleSceneHotkeys(float a_delta);
 		void ApplyVolumeDelta(int a_step);
 		void BeginDanceStage();
@@ -274,7 +244,6 @@ namespace VE
 		[[nodiscard]] float MusicPosition() const noexcept;
 		[[nodiscard]] bool MusicPlaying() const noexcept;
 		void StopMusic();
-		void IntroCamera(RE::Actor* a_target, float a_montageTime);
 		void RestoreCamera();
 		void TriggerSegment(std::size_t a_index);
 		void UpdateMontage(float a_delta);

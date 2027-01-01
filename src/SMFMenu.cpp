@@ -270,15 +270,14 @@ namespace VE
 					g_api.endCombo();
 				}
 
-				// Performer casting / absolute placement / camera anchor now
-				// live in the dedicated "LDA:R - Actor management" section.
+				// Formation add-order casting lives in the dedicated
+				// "Formation (1-10)" section.
 			}
 
-			// Exact replica of LDA-R ActorManager.h Render():
-			//   表演者 N / 5
-			//   i. <name>  [设置位置] 相机锚点 [取消分配] [替换 NPC]
-			//      <status>
-			//   ... [返回演出设置]
+			// 1-10 person battle formation preset.
+			// Slot order = add order: the player is fixed at C; companions
+			// approach C in add order and arrange around it. No per-dancer
+			// placement and no camera anchor — the camera orbits C itself.
 			// Render callbacks only read a published snapshot and send
 			// deferred requests; all live game-object work happens on the
 			// engine update thread in Showcase::OnFrame.
@@ -303,55 +302,18 @@ namespace VE
 						std::snprintf(title, sizeof(title), "%d. %s", i + 1, snap.names[i].c_str());
 						g_api.textUnformatted(title, nullptr);
 						const char* status = snap.assigned[i]
-							? (snap.placed[i] ? T(Str::PlacedOnStage) : T(Str::CurrentPositionAtStart))
+							? (i == snap.centerSlot ? T(Str::CenterSlot) : T(Str::AroundCenter))
 							: T(Str::Empty);
 						g_api.textUnformatted(status, nullptr);
 
 						if (snap.assigned[i]) {
-							if (horizontal && g_api.sameLine) g_api.sameLine(w * 0.38f, 0.0f);
-							const std::string placeLabel = std::string(
-								snap.placed[i] ? T(Str::ChangePosition) : T(Str::SetPosition)) +
-								"##ve_act_place_" + std::to_string(i);
-							if (g_api.button(placeLabel.c_str(), Vec2{ horizontal ? w * 0.12f : -1.0f, 0.0f })) {
-								Showcase::Get().RequestActorAction(Showcase::ActorAction::Place, i);
-							}
-
-							if (horizontal && g_api.sameLine) g_api.sameLine(w * 0.51f, 0.0f);
-							if (snap.cameraAnchor == i) {
-								g_api.textUnformatted(T(Str::CameraAnchor), nullptr);
-							} else {
-								const std::string anchorLabel = std::string(T(Str::CameraAnchor)) +
-									"##ve_act_cam_" + std::to_string(i);
-								if (g_api.button(anchorLabel.c_str(), Vec2{ horizontal ? w * 0.19f : -1.0f, 0.0f })) {
-									Showcase::Get().RequestActorAction(Showcase::ActorAction::Camera, i);
-								}
-							}
-
-							if (horizontal && g_api.sameLine) g_api.sameLine(w * 0.71f, 0.0f);
+							if (horizontal && g_api.sameLine) g_api.sameLine(w * 0.45f, -12.0f);
 							const std::string removeLabel = std::string(T(Str::Unassign)) +
 								"##ve_act_rm_" + std::to_string(i);
-							if (g_api.button(removeLabel.c_str(), Vec2{ horizontal ? w * 0.10f : -1.0f, 0.0f })) {
+							if (g_api.button(removeLabel.c_str(), Vec2{ horizontal ? w * 0.16f : -1.0f, 0.0f })) {
 								Showcase::Get().RequestActorAction(Showcase::ActorAction::Remove, i);
 							}
-
-							if (horizontal && g_api.sameLine) g_api.sameLine(w * 0.82f, 0.0f);
-							// Replace NPC: crosshair target first, then nearby NPCs.
-							const std::string replaceLabel = std::string(T(Str::ReplaceNPC)) +
-								"##ve_act_rep_" + std::to_string(i);
-							if (!candidates.empty() && g_api.beginCombo(replaceLabel.c_str(),
-								T(Str::ReplaceNPC), 0)) {
-								for (const auto& c : candidates) {
-									const std::string label = c.name + "##ve_rep_" +
-										std::to_string(i) + "_" + std::to_string(
-											c.handle.get() ? c.handle.get()->GetFormID() : 0);
-									if (g_api.selectable(label.c_str(), false, 0, Vec2{ 0.0f, 0.0f })) {
-										Showcase::Get().AssignSlot(i, c.handle.get().get());
-									}
-								}
-								g_api.endCombo();
-							}
 						} else {
-							// Assign NPC: crosshair target first, then nearby NPCs.
 							const std::string assignLabel = std::string(T(Str::AssignNPC)) +
 								"##ve_act_asg_" + std::to_string(i);
 							if (!candidates.empty() && g_api.beginCombo(assignLabel.c_str(),
@@ -376,10 +338,6 @@ namespace VE
 							}
 						}
 						if (g_api.separator) g_api.separator();
-					}
-					if (g_api.button(T(Str::BackToSetup), Vec2{ -1.0f, 30.0f })) {
-						// The SMF section tabs already navigate back to the
-						// main settings page; keep this button as LDA-R parity.
 					}
 				} catch (...) {
 				}

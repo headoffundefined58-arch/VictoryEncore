@@ -41,17 +41,12 @@
   "Dance List": "舞蹈列表",
   "Set Position (player front)": "设置位置（玩家脚下）",
   "Assign Character": "指定角色",
-  "LDA:R - Actor management##LdaActorManager": "LDA:R — 演员管理",
+  "Formation (1-10)##FormationManager": "1-10 人舞蹈队形",
   "Performers": "表演者",
   "Empty": "空",
-  "Current position at start": "开始时当前位置",
-  "Placed on stage": "已摆位",
-  "Set position": "设置位置",
-  "Change position": "更改位置",
-  "Camera anchor": "相机锚点",
+  "C position (center)": "C 位（中心）",
+  "Around C position": "围绕 C 位",
   "Unassign": "取消分配",
-  "Replace NPC": "替换 NPC",
   "Assign NPC": "分配 NPC",
-  "Assign player": "分配玩家",
-  "Back to performance setup": "返回演出设置"
+  "Assign player": "分配玩家"
 }
