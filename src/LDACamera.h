@@ -2,24 +2,19 @@
 
 namespace VE
 {
-	// Default free-camera control for the showcase.
+	// LDA:R camera ownership model (FreeCameraState vtable slots 4/5).
+	// The engine reads the pose from us every frame; nothing recomputes it,
+	// so there is no tug-of-war with the third-person state or camera mods.
 	//
-	// The camera is taken over at its current default pose and is completely
-	// free from then on:
-	//   * Mouse movement turns the view (yaw / pitch). Nothing auto-aims,
-	//     locks onto, or follows any dancer's facing.
-	//   * WASD moves the camera position only (W = rise, S = descend,
-	//     A = strafe left, D = strafe right); it never rotates the view.
-	//   * No dance-preset camera track and no automatic orbit are used.
-	//   * Q / E are not bound to anything.
+	// Manual camera control (mouse look / WASD movement) has been removed.
+	// While a dance runs, the performer is treated as idle and the
+	// independent IdleCinematicCamera module supplies the shot.
 	class LDACameraController
 	{
 	public:
 		static LDACameraController& Get();
 
-		// Takes over the engine camera at the current default pose and enters
-		// free-camera mode (mouse look + WASD position).
-		void  StartFreeCamera();
+		void  StartCinematic(RE::Actor* a_dancer);
 		void  Update(float a_delta);
 		void  Stop();
 
@@ -33,17 +28,42 @@ namespace VE
 		void ApplyPose(const RE::NiPoint3& a_worldPos,
 			const RE::NiPoint3& a_forward, float a_fov);
 
+		[[nodiscard]] RE::Actor* Dancer() const noexcept { return dancer.get(); }
+
 	private:
 		LDACameraController() = default;
 		LDACameraController(const LDACameraController&) = delete;
 		LDACameraController& operator=(const LDACameraController&) = delete;
 
-		RE::NiPoint3  freePos{};      // absolute free-camera world position
-		float         yaw{ 0.0f };    // radians; 0 faces +Y, increases turning right
-		float         pitch{ 0.0f };  // radians; positive looks up
-		float         fov{ 70.0f };
-		bool          active{ false };
+		RE::NiPointer<RE::Actor> dancer{};
+		bool active{ false };
 
 		void Restore();
+	};
+
+	// Independent idle cinematic camera module.
+	// Dancing counts as the idle state: once the dance starts this module
+	// replaces camera control with a continuous 360-degree cinematic orbit.
+	// It is enabled by `bidlecinematiccamera` (default on) and speed is set
+	// by `cameraorbitspeed`; when disabled, the vanilla / Cinemacam idle
+	// camera is left completely untouched. No manual input is bound.
+	class IdleCinematicCamera
+	{
+	public:
+		static IdleCinematicCamera& Get();
+
+		void Begin(RE::Actor* a_dancer);
+		void Update(float a_delta);
+		void Reset();
+
+		[[nodiscard]] bool IsOrbiting() const noexcept { return orbiting; }
+
+	private:
+		IdleCinematicCamera() = default;
+		IdleCinematicCamera(const IdleCinematicCamera&) = delete;
+		IdleCinematicCamera& operator=(const IdleCinematicCamera&) = delete;
+
+		float orbitAngle{ 0.0f };
+		bool  orbiting{ false };
 	};
 }

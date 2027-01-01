@@ -197,7 +197,7 @@ namespace VE
 		float                                cYaw{ 0.0f };
 		// Victory intro: kill-replay events play in the current view while
 		// the dance itself runs from the first frame of the music and is
-		// never restarted. The free camera stays under player control.
+		// never restarted. The idle cinematic camera frames the dancer.
 		bool                                 introReplayActive{ false };
 		bool                                 introSegmentStarted{ false };
 

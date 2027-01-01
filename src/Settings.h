@@ -66,9 +66,11 @@ namespace VE
 		bool        finisherPriority{ true };
 		bool        useCorpseTarget{ false };
 		float       introReplaySeconds{ 6.0f };
-		// Independent idle cinematic camera (no authored dance camera track
-		// AND player idle only). Disabled = vanilla idle camera stays intact.
+		// Independent idle cinematic camera: dancing counts as idle, so this
+		// module replaces camera control with a continuous cinematic orbit.
+		// Disabled = vanilla / Cinemacam idle camera stays intact.
 		bool        idleCinematicCamera{ true };
+		float       cameraOrbitSpeed{ 18.0f };
 		std::string ldaRoot{
 			"Data\\meshes\\actors\\character\\animations\\OpenAnimationReplacer\\Dance Studio" };
 

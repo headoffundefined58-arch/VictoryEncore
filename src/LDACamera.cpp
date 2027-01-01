@@ -1,8 +1,6 @@
 #include "PCH.h"
 
 #include "LDACamera.h"
-#include "Platform.h"
-#include "SessionInputGate.h"
 #include "Settings.h"
 
 #include <windows.h>
@@ -16,9 +14,6 @@ namespace
 {
 	constexpr float kPi = 3.14159265358979323846f;
 	constexpr float kDegToRad = kPi / 180.0f;
-	constexpr float kMaxPitch = 1.45f;          // ~83 degrees
-	constexpr float kLookSensitivity = 0.0022f; // radians per mouse count
-	constexpr float kMoveSpeed = 260.0f;        // units per second
 
 	// LDA:R: FreeCameraState vtable slots 4 (GetRotation) and 5
 	// (GetTranslation) are overridden while the session owns the camera.
@@ -92,23 +87,6 @@ namespace
 		return q;
 	}
 
-	RE::NiPoint3 RotateByQuat(const RE::NiQuaternion& q, const RE::NiPoint3& v)
-	{
-		// v' = v + 2w(qv x v) + 2 qv x (qv x v)
-		const RE::NiPoint3 u{ q.x, q.y, q.z };
-		const RE::NiPoint3 uv = u.Cross(v);
-		const RE::NiPoint3 uuv = u.Cross(uv);
-		return v + uv * (2.0f * q.w) + uuv * 2.0f;
-	}
-
-	// Skyrim heading convention: yaw 0 faces +Y, yaw increases turning right;
-	// horizontal forward = (sin(yaw), cos(yaw)).
-	RE::NiPoint3 ForwardFromYawPitch(float a_yaw, float a_pitch)
-	{
-		const float cp = std::cos(a_pitch);
-		return RE::NiPoint3{ std::sin(a_yaw) * cp, std::cos(a_yaw) * cp, std::sin(a_pitch) };
-	}
-
 	bool Executable(std::uintptr_t a_address) noexcept
 	{
 		MEMORY_BASIC_INFORMATION info{};
@@ -127,8 +105,8 @@ namespace
 	}
 
 	// Re-assert ownership against camera-overhaul mods (Cinemacam, Better
-	// Third Person...) or vanilla paths that switch the camera state.
-	void EnsureOwned()
+	// Third Person...) or vanilla paths that switch the camera state/target.
+	void EnsureOwned(RE::Actor* a_dancer)
 	{
 		auto* cam = RE::PlayerCamera::GetSingleton();
 		auto* freeState = FreeState();
@@ -136,6 +114,9 @@ namespace
 		if (cam->currentState.get() != freeState) {
 			cam->SetState(freeState);
 			spdlog::info("[VictoryEncore] camera state re-asserted (foreign SetState detected)");
+		}
+		if (a_dancer && cam->cameraTarget.get().get() != a_dancer) {
+			cam->cameraTarget = a_dancer->GetHandle();
 		}
 	}
 
@@ -221,15 +202,15 @@ namespace VE
 			g_savedTarget = cam->cameraTarget;
 			g_savedState = cam->currentState;
 		}
-		// Third person + hooked free-camera state. The pose is authored by
-		// the free camera (mouse look + WASD position), never auto-aimed.
 		cam->ForceThirdPerson();
-		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+		if (auto* center = dancer.get()) {
+			cam->cameraTarget = center->GetHandle();
+		} else if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 			cam->cameraTarget = player->GetHandle();
 		}
 		cam->SetState(freeState);
 		g_owned.store(true, std::memory_order_release);
-		spdlog::info("[VictoryEncore] camera ownership taken (SetState kFree, free camera)");
+		spdlog::info("[VictoryEncore] camera ownership taken (SetState kFree, idle cinematic)");
 		return true;
 	}
 
@@ -264,7 +245,7 @@ namespace VE
 		if (!g_owned.load(std::memory_order_acquire)) {
 			if (!BeginOwnership()) return;
 		}
-		EnsureOwned();
+		EnsureOwned(dancer.get());
 		{
 			std::scoped_lock lock(g_poseLock);
 			g_posePos = a_worldPos;
@@ -278,103 +259,93 @@ namespace VE
 		}
 	}
 
-	// Default free camera: takes over at the engine's current default pose.
-	// From then on the camera is completely free — mouse turns the view,
-	// WASD moves the position. No dance-preset track, no orbit, no actor
-	// lock, and nothing auto-faces a dancer.
-	void LDACameraController::StartFreeCamera()
+	void LDACameraController::StartCinematic(RE::Actor* a_dancer)
 	{
-		auto* cam = RE::PlayerCamera::GetSingleton();
-		if (!cam) return;
-		RE::NiPoint3 pos{};
-		RE::NiQuaternion rot{};
-		if (cam->currentState) {
-			cam->currentState->GetTranslation(pos);
-			cam->currentState->GetRotation(rot);
+		IdleCinematicCamera::Get().Reset();
+		dancer = RE::NiPointer<RE::Actor>{ a_dancer };
+		active = a_dancer != nullptr;
+		if (active) {
+			IdleCinematicCamera::Get().Begin(a_dancer);
 		}
-		if (pos.x == 0.0f && pos.y == 0.0f && pos.z == 0.0f) {
-			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-				pos = player->GetPosition();
-				pos.z += 120.0f;
-			}
-		}
-		const RE::NiPoint3 fwd = RotateByQuat(rot, RE::NiPoint3{ 1.0f, 0.0f, 0.0f });
-		freePos = pos;
-		yaw = std::atan2(fwd.x, fwd.y);
-		pitch = std::asin((std::clamp)(fwd.z, -1.0f, 1.0f));
-		fov = (cam->worldFOV > 10.0f && cam->worldFOV < 130.0f) ? cam->worldFOV : 70.0f;
-		active = true;
-		float dx = 0.0f, dy = 0.0f;
-		SessionInputGate::Get().TakeMouseDelta(dx, dy); // drop stale look input
-		BeginOwnership();
-		ApplyPose(freePos, ForwardFromYawPitch(yaw, pitch), fov);
-		spdlog::info("[VictoryEncore] free camera started: pos=({:.0f}, {:.0f}, {:.0f}) "
-		             "yaw={:.1f} pitch={:.1f} (mouse = look, WASD = move position)",
-			freePos.x, freePos.y, freePos.z, yaw / kDegToRad, pitch / kDegToRad);
 	}
 
-	// Free-camera update:
-	//   Mouse   : turns the view (yaw / pitch); the only thing that rotates it.
-	//   W / S   : move camera up / down
-	//   A / D   : move camera left / right (camera-relative, no view change)
-	// Q / E have no function.
 	void LDACameraController::Update(float a_delta)
 	{
 		if (!active) return;
-		if (!g_owned.load(std::memory_order_acquire)) {
-			if (!BeginOwnership()) return;
-		}
-		EnsureOwned();
-
-		// Ignore camera input while an in-game menu is open (free cursor).
-		auto* ui = RE::UI::GetSingleton();
-		const bool menuOpen = ui && ui->IsShowingMenus();
-
-		float dx = 0.0f, dy = 0.0f;
-		SessionInputGate::Get().TakeMouseDelta(dx, dy);
-		if (menuOpen) {
-			dx = 0.0f;
-			dy = 0.0f;
-		}
-		yaw += dx * kLookSensitivity;
-		pitch = (std::clamp)(pitch + dy * kLookSensitivity, -kMaxPitch, kMaxPitch);
-		if (yaw > kPi) yaw -= 2.0f * kPi;
-		if (yaw < -kPi) yaw += 2.0f * kPi;
-
-		const bool rise = !menuOpen && Platform::IsKeyDown('W');
-		const bool descend = !menuOpen && Platform::IsKeyDown('S');
-		const bool left = !menuOpen && Platform::IsKeyDown('A');
-		const bool right = !menuOpen && Platform::IsKeyDown('D');
-		if (rise || descend || left || right) {
-			// Horizontal right vector for the current heading: facing is
-			// (sin yaw, cos yaw), so right is (cos yaw, -sin yaw).
-			const float cy = std::cos(yaw);
-			const float sy = std::sin(yaw);
-			RE::NiPoint3 move{};
-			if (rise) move.z += 1.0f;
-			if (descend) move.z -= 1.0f;
-			if (right) { move.x += cy; move.y -= sy; }
-			if (left) { move.x -= cy; move.y += sy; }
-			const float len = move.Length();
-			if (len > 1e-4f) {
-				move = move / len;
-				freePos = freePos + move * (kMoveSpeed * a_delta);
-			}
-		}
-		ApplyPose(freePos, ForwardFromYawPitch(yaw, pitch), fov);
+		IdleCinematicCamera::Get().Update(a_delta);
 	}
 
 	void LDACameraController::Stop()
 	{
 		Restore();
 		active = false;
-		freePos = {};
-		yaw = 0.0f;
-		pitch = 0.0f;
+		dancer.reset();
 	}
 
 	void LDACameraController::Restore()
 	{
+		IdleCinematicCamera::Get().Reset();
 		EndOwnership();
+	}
+
+	// --- IdleCinematicCamera: independent module -------------------------------
+
+	IdleCinematicCamera& IdleCinematicCamera::Get()
+	{
+		static IdleCinematicCamera instance;
+		return instance;
+	}
+
+	void IdleCinematicCamera::Begin(RE::Actor* a_dancer)
+	{
+		if (!a_dancer || a_dancer->IsDead()) return;
+		if (!Settings::Get().idleCinematicCamera) {
+			spdlog::info("[VictoryEncore] idle cinematic camera disabled (vanilla idle camera intact)");
+			return;
+		}
+		if (orbiting) return;
+		orbiting = true;
+		orbitAngle = a_dancer->GetAngle().z + kPi;
+		LDACameraController::Get().BeginOwnership();
+		spdlog::info("[VictoryEncore] idle cinematic camera engaged (dance = idle, no manual control)");
+	}
+
+	void IdleCinematicCamera::Update(float a_delta)
+	{
+		if (!orbiting) return;
+		auto* center = LDACameraController::Get().Dancer();
+		const auto& cfg = Settings::Get();
+		if (!cfg.idleCinematicCamera || !center || center->IsDead()) {
+			Reset();
+			return;
+		}
+		if (!g_owned.load(std::memory_order_acquire)) {
+			LDACameraController::Get().BeginOwnership();
+		}
+
+		orbitAngle += cfg.cameraOrbitSpeed * kDegToRad * a_delta;
+		if (orbitAngle >= 2.0f * kPi) orbitAngle -= 2.0f * kPi;
+
+		// Continuous 360-degree cinematic orbit with gentle elevation drift,
+		// always framed on the dancing performer (no manual camera control).
+		const auto base = center->GetPosition();
+		const float radius = 230.0f;
+		const RE::NiPoint3 worldPos{ base.x + std::cos(orbitAngle) * radius,
+			base.y + std::sin(orbitAngle) * radius,
+			base.z + 135.0f + std::sin(orbitAngle * 0.5f) * 12.0f };
+		const RE::NiPoint3 focus{ base.x, base.y, base.z + 105.0f };
+		RE::NiPoint3 forward = focus - worldPos;
+		if (forward.Length() > 1e-4f) {
+			forward = forward / forward.Length();
+		}
+		LDACameraController::Get().ApplyPose(worldPos, forward, 70.0f);
+	}
+
+	void IdleCinematicCamera::Reset()
+	{
+		if (!orbiting) return;
+		orbiting = false;
+		LDACameraController::Get().EndOwnership();
+		spdlog::info("[VictoryEncore] idle cinematic camera released");
 	}
 }

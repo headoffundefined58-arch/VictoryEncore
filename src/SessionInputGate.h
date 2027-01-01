@@ -18,10 +18,5 @@ namespace VE
 
 		void SetOwned(bool a_owned) noexcept;
 		[[nodiscard]] bool Owned() const noexcept;
-
-		// Mouse-look deltas accumulated from the swallowed InputEvent stream
-		// (MouseMoveEvent) while the gate owns input; the free camera is the
-		// only consumer. Returns and clears the pending counts.
-		void TakeMouseDelta(float& a_dx, float& a_dy) noexcept;
 	};
 }

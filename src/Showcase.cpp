@@ -892,7 +892,7 @@ namespace VE
 		// Victory starts directly in the dance phase: the choreography runs
 		// from the very first frame of the music and is never interrupted or
 		// restarted. The intro replays captured kill events in the current
-		// view; the free camera keeps following the player's input.
+		// view; the idle cinematic camera frames the dancer.
 		phase = Phase::kDance;
 		phaseTime = 0.0f;
 		introReplayActive = false;
@@ -920,12 +920,12 @@ namespace VE
 		}
 		AddStagePerformers(performers);
 		ApplyStageOptions();
-		// Default free camera: takes over at the engine's current default
-		// pose; mouse turns the view, WASD moves the position. No dance
-		// preset camera track, no orbit, no actor lock.
-		LDACameraController::Get().StartFreeCamera();
-		// Gate input for the whole show (montage + dance), matching the
-		// LDA:R session policy where camera ownership implies input gating.
+		// Dancing counts as idle: the independent idle cinematic camera
+		// replaces all camera control with a continuous 360-degree orbit
+		// around the C-position performer. Manual camera control is removed.
+		LDACameraController::Get().StartCinematic(
+			stagePerformers.empty() ? lead : stagePerformers.front().get());
+		// Gate input for the whole show so the dancer stays idle.
 		LockControls();
 
 		bool playing = false;
@@ -975,8 +975,8 @@ namespace VE
 		// position every frame, so the intro never delays the choreography.
 		BeginDanceStage();
 		if (introEnd > 0.01f) {
-			// Intro: replay the captured kill actions. The camera stays
-			// under the player's free-camera control the whole time.
+			// Intro: replay the winner's kill actions in the current view
+			// while the cinematic orbit keeps framing the dancer.
 			introReplayActive = true;
 		}
 
@@ -1343,7 +1343,7 @@ namespace VE
 
 	void Showcase::RestoreCamera()
 	{
-		LDACameraController::Get().EndOwnership();
+		LDACameraController::Get().Stop();
 	}
 
 	void Showcase::ApplyVolumeDelta(int a_step)
@@ -1360,16 +1360,11 @@ namespace VE
 	// Interactive scene keys, active ONLY while a show or preview runs.
 	//   Space        : end the scene (stop music, unlock controls, release camera)
 	//   Numpad +/-   : volume ±5% (hold to repeat every 160 ms)
-	//   Mouse        : free-camera look (the only thing that turns the view);
-	//                  handled inside LDACameraController::Update
-	//   W/S          : move camera up / down
-	//   A/D          : move camera left / right (no view change)
-	// Input-conflict policy: the SessionInputGate zeroes the player's movement
-	// vectors and captures MouseMoveEvent deltas for the whole scene, so WASD
-	// never moves the player and the mouse never rotates the character; keys
-	// are polled raw (GetAsyncKeyState) without touching the ControlMap,
-	// which is what crashed other input sinks. When no scene runs the keys
-	// are not polled at all — zero impact on normal gameplay.
+	// Manual camera control has been removed: dancing counts as idle and the
+	// independent idle cinematic camera owns the shot for the whole scene.
+	// SessionInputGate zeroes the player's movement/look vectors so the
+	// dancer stays idle; keys are polled raw (GetAsyncKeyState) without
+	// touching the ControlMap, which is what crashed other input sinks.
 	void Showcase::HandleSceneHotkeys(float a_delta)
 	{
 		const bool sceneActive = phase != Phase::kIdle || previewMode;
@@ -1537,10 +1532,9 @@ namespace VE
 		introSegmentStarted = false;
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
-		// Default free camera: starts at the engine's current default pose
-		// and stays under mouse look + WASD position control; it never
-		// locks onto or follows the dancer.
-		LDACameraController::Get().StartFreeCamera();
+		// Preview: dancing counts as idle, so the idle cinematic camera
+		// orbits the dancing character; no manual camera control.
+		LDACameraController::Get().StartCinematic(player);
 		BeginDanceStage();
 		const bool playing = danceMode == DanceMode::kGoroshi
 			? GoroshiAudio::Get().Play(Settings::Get().VolumeRatio())

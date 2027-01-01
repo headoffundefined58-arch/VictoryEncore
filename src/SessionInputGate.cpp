@@ -22,8 +22,6 @@ namespace
 	std::atomic<bool> g_installed{ false };
 	std::atomic<bool> g_owned{ false };
 	PlayerInputFn g_original{ nullptr };
-	std::atomic<float> g_mouseDX{ 0.0f };
-	std::atomic<float> g_mouseDY{ 0.0f };
 
 	bool Executable(std::uintptr_t a_address) noexcept
 	{
@@ -49,19 +47,8 @@ namespace
 			a_pc->data.prevLookVec = { 0.0f, 0.0f };
 			a_pc->data.autoMove = false;
 		}
-		// Capture mouse-look for the free camera before swallowing the event
-		// stream. While an in-game menu is open the cursor is free and its
-		// movement must not turn the camera.
-		auto* ui = RE::UI::GetSingleton();
-		const bool menuOpen = ui && ui->IsShowingMenus();
-		if (!menuOpen && a_events) {
-			for (auto* event = *a_events; event; event = event->next) {
-				if (event->GetEventType() != RE::INPUT_EVENT_TYPE::kMouseMove) continue;
-				const auto* move = static_cast<const RE::MouseMoveEvent*>(event);
-				g_mouseDX.fetch_add(static_cast<float>(move->mouseInputX), std::memory_order_relaxed);
-				g_mouseDY.fetch_add(static_cast<float>(move->mouseInputY), std::memory_order_relaxed);
-			}
-		}
+		// Dancing counts as idle: all movement and look input stays zeroed
+		// so the player is idle and the cinematic camera owns the shot.
 		return RE::BSEventNotifyControl::kContinue;
 	}
 }
@@ -124,11 +111,5 @@ namespace VE
 	bool SessionInputGate::Owned() const noexcept
 	{
 		return g_owned.load(std::memory_order_acquire);
-	}
-
-	void SessionInputGate::TakeMouseDelta(float& a_dx, float& a_dy) noexcept
-	{
-		a_dx = g_mouseDX.exchange(0.0f, std::memory_order_acq_rel);
-		a_dy = g_mouseDY.exchange(0.0f, std::memory_order_acq_rel);
 	}
 }
