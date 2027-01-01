@@ -1312,7 +1312,8 @@ namespace VE
 			}
 		}
 		if (musicTimer >= songDuration - 0.15f || !MusicPlaying()) {
-			StartFadeOut();
+			if (previewMode) StopPreview();
+			else StartFadeOut();
 		}
 	}
 
