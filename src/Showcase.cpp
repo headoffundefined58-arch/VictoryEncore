@@ -6,7 +6,6 @@
 #include "LDAAudio.h"
 #include "LDAAnimationClock.h"
 #include "LDAFacial.h"
-#include "LDACamera.h"
 #include "MainPump.h"
 #include "Platform.h"
 #include "ReplayPlanner.h"
