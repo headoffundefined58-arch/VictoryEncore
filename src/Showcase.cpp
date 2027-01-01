@@ -437,7 +437,7 @@ namespace VE
 		static const char* kPrefixes[] = {
 			"attackstart", "attackhit", "attackrelease", "attackpowerstart",
 			"attackpowerrelease", "attackspinstart", "attackspinrelease",
-			"bowrelease", "bowdrawrelease", "castspell", "spellcast",
+			"bowrelease", "bowdrawrelease", "crossbowrelease", "castspell", "spellcast",
 			"weaponswing", "meleeattack", "dualwield"
 		};
 		for (const char* p : kPrefixes) {
@@ -451,11 +451,9 @@ namespace VE
 		if (!a_actor) return false;
 		const auto& cfg = Settings::Get();
 		if (a_actor == RE::PlayerCharacter::GetSingleton()) return cfg.playerVictory;
-		if (cfg.followerVictory && a_actor->IsPlayerTeammate()) return true;
+		if (a_actor->IsPlayerTeammate()) return cfg.followerVictory;
 		if (cfg.npcVictory && lastAllyCombatant.get() == a_actor) return true;
-		for (const auto& handle : roster) {
-			if (handle.get() == a_actor) return true;
-		}
+		// Never capture enemy actions: only party attacks are replayed.
 		return false;
 	}
 
@@ -752,10 +750,11 @@ namespace VE
 		BuildMontagePlan(introEnd);
 		planIndex = 0;
 		musicTimer = 0.0f;
+		lastMusicPos = 0.0f;
 		// Victory starts directly in the dance phase: the choreography runs
 		// from the very first frame of the music and is never interrupted or
-		// restarted. The intro only replays captured kill events in the
-		// current view while the auto orbit holds its opening pose.
+		// restarted. The intro replays captured kill events in the current
+		// view; the free camera keeps following the player's input.
 		phase = Phase::kDance;
 		phaseTime = 0.0f;
 		introReplayActive = false;
@@ -783,9 +782,10 @@ namespace VE
 		}
 		AddStagePerformers(performers);
 		ApplyStageOptions();
-		// Camera orbits the fixed C-position point of the final formation,
-		// throughout the intro replay and the dance — never a single dancer.
-		LDACameraController::Get().StartOrbit(cCenter, static_cast<int>(stagePerformers.size()));
+		// Default free camera: takes over at the engine's current default
+		// pose; mouse turns the view, WASD moves the position. No dance
+		// preset camera track, no orbit, no actor lock.
+		LDACameraController::Get().StartFreeCamera();
 		// Gate input for the whole show (montage + dance), matching the
 		// LDA:R session policy where camera ownership implies input gating.
 		LockControls();
@@ -837,9 +837,8 @@ namespace VE
 		// position every frame, so the intro never delays the choreography.
 		BeginDanceStage();
 		if (introEnd > 0.01f) {
-			// Intro: auto orbit pauses immediately at its opening pose and
-			// stays completely stable until the intro ends.
-			LDACameraController::Get().PauseOrbit(true);
+			// Intro: replay the captured kill actions. The camera stays
+			// under the player's free-camera control the whole time.
 			introReplayActive = true;
 		}
 
@@ -1137,8 +1136,11 @@ namespace VE
 	{
 		if (a_index >= plan.size()) return;
 		const auto& item = plan[a_index];
-		// Replay content must never interrupt a dancer: stage performers are
-		// skipped as replay targets (their dance animation stays continuous).
+		// Prefer replaying on a non-dancer participant (follower/ally). When
+		// the only participant is a dancer (the player's own kill), the
+		// attack event is replayed on that dancer; once the short attack
+		// action ends, OAR's idle replacement resumes the dance clocked to
+		// the music again, so the replay is actually visible in frame.
 		const auto dancing = [&](RE::Actor* a_actor) {
 			if (!a_actor) return false;
 			for (const auto& handle : stagePerformers) {
@@ -1147,15 +1149,19 @@ namespace VE
 			return false;
 		};
 		RE::Actor* target = nullptr;
-		if (auto* h = item.holder.get(); h && !dancing(h)) target = h;
+		if (auto* h = item.holder.get(); h && !h->IsDead() && !dancing(h)) target = h;
 		if (!target) {
-			if (auto* p = item.performer.get(); p && !dancing(p)) target = p;
+			if (auto* p = item.performer.get(); p && !p->IsDead() && !dancing(p)) target = p;
 		}
 		if (!target && !npcMode && Settings::Get().useCorpseTarget) {
 			if (auto* v = lastVictim.get(); v && !dancing(v)) target = v;
 		}
 		if (!target) {
-			spdlog::debug("[VictoryEncore] replay segment {}/{} skipped: target is dancing",
+			if (auto* h = item.holder.get(); h && !h->IsDead()) target = h;
+			else if (auto* p = item.performer.get(); p && !p->IsDead()) target = p;
+		}
+		if (!target) {
+			spdlog::debug("[VictoryEncore] replay segment {}/{} skipped: no live target",
 				a_index + 1, plan.size());
 			return;
 		}
@@ -1227,11 +1233,14 @@ namespace VE
 	// Interactive scene keys, active ONLY while a show or preview runs.
 	//   Space        : end the scene (stop music, unlock controls, release camera)
 	//   Numpad +/-   : volume ±5% (hold to repeat every 160 ms)
-	//   W/S/A/D      : manual camera up/down/left/right (Q/E reserved)
-	//                  handled inside LDACameraController::UpdateManual
+	//   Mouse        : free-camera look (the only thing that turns the view);
+	//                  handled inside LDACameraController::Update
+	//   W/S          : move camera up / down
+	//   A/D          : move camera left / right (no view change)
 	// Input-conflict policy: the SessionInputGate zeroes the player's movement
-	// vectors for the whole scene, so WASD never moves the player, and these
-	// keys are polled raw (GetAsyncKeyState) without touching the ControlMap,
+	// vectors and captures MouseMoveEvent deltas for the whole scene, so WASD
+	// never moves the player and the mouse never rotates the character; keys
+	// are polled raw (GetAsyncKeyState) without touching the ControlMap,
 	// which is what crashed other input sinks. When no scene runs the keys
 	// are not polled at all — zero impact on normal gameplay.
 	void Showcase::HandleSceneHotkeys(float a_delta)
@@ -1277,13 +1286,22 @@ namespace VE
 	void Showcase::UpdateDance(float a_delta)
 	{
 		phaseTime += a_delta;
-		musicTimer = MusicPosition();
+		// The music position is the master clock while the track is playing.
+		// A custom track can be shorter than the dance package's song; once
+		// the audio stops advancing, keep the choreography running on frame
+		// time instead of freezing it at the audio's last position.
+		const float pos = MusicPosition();
+		if (pos > lastMusicPos + 0.0005f) {
+			musicTimer = pos;
+		} else {
+			musicTimer += a_delta;
+		}
+		lastMusicPos = pos;
 		if (danceMode == DanceMode::kLdaR) {
 			LDAAnimationClock::Get().SetSeconds(musicTimer);
 			DancePlayback::Get().Update(a_delta);
 		}
-		// Intro replay runs in the background while the dancers keep dancing:
-		// the auto orbit is held steady and resumed smoothly at intro end.
+		// Intro replay runs in the background while the dancers keep dancing.
 		if (introReplayActive) {
 			if (!introSegmentStarted) {
 				if (planIndex < plan.size()) TriggerSegment(planIndex);
@@ -1297,10 +1315,8 @@ namespace VE
 			}
 			if (musicTimer >= introEnd) {
 				introReplayActive = false;
-				LDACameraController::Get().ResumeOrbit();
 				spdlog::info("[VictoryEncore] intro ended at {:.2f}s: kill replay off, "
-				             "auto orbit resumed, dance continues",
-					musicTimer);
+				             "dance continues", musicTimer);
 			}
 		}
 		LDACameraController::Get().Update(a_delta);
@@ -1383,9 +1399,10 @@ namespace VE
 		introSegmentStarted = false;
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
-		// Camera locked onto the dancing character: tracks its live position
-		// each frame and stays focused on it for the whole 360-degree orbit.
-		LDACameraController::Get().StartActorOrbit(player, 190.0f, 85.0f);
+		// Default free camera: starts at the engine's current default pose
+		// and stays under mouse look + WASD position control; it never
+		// locks onto or follows the dancer.
+		LDACameraController::Get().StartFreeCamera();
 		BeginDanceStage();
 		const bool playing = danceMode == DanceMode::kGoroshi
 			? GoroshiAudio::Get().Play(Settings::Get().VolumeRatio())
@@ -1397,6 +1414,7 @@ namespace VE
 		phase = Phase::kDance;
 		phaseTime = 0.0f;
 		musicTimer = 0.0f;
+		lastMusicPos = 0.0f;
 		spdlog::info("[VictoryEncore] SONG PREVIEW: '{}' token={} mode={} duration={:.2f}s",
 			song->title, song->token,
 			danceMode == DanceMode::kLdaR ? "LDA:R" : "FNIS", song->duration);

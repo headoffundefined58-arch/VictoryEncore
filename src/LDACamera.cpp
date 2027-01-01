@@ -2,6 +2,7 @@
 
 #include "LDACamera.h"
 #include "Platform.h"
+#include "SessionInputGate.h"
 #include "Settings.h"
 
 #include <windows.h>
@@ -15,7 +16,9 @@ namespace
 {
 	constexpr float kPi = 3.14159265358979323846f;
 	constexpr float kDegToRad = kPi / 180.0f;
-	constexpr int   kMaxFormationDancers = 10;
+	constexpr float kMaxPitch = 1.45f;          // ~83 degrees
+	constexpr float kLookSensitivity = 0.0022f; // radians per mouse count
+	constexpr float kMoveSpeed = 260.0f;        // units per second
 
 	// LDA:R: FreeCameraState vtable slots 4 (GetRotation) and 5
 	// (GetTranslation) are overridden while the session owns the camera.
@@ -82,11 +85,28 @@ namespace
 			q.y = (m12 + m21) / s;
 			q.z = 0.25f * s;
 		}
-		const float len = std::sqrt(q.w*q.w + q.x*q.x + q.y*q.y + q.z*q.z);
+		const float len = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
 		if (len > 1e-6f) {
 			q.w /= len; q.x /= len; q.y /= len; q.z /= len;
 		}
 		return q;
+	}
+
+	RE::NiPoint3 RotateByQuat(const RE::NiQuaternion& q, const RE::NiPoint3& v)
+	{
+		// v' = v + 2w(qv x v) + 2 qv x (qv x v)
+		const RE::NiPoint3 u{ q.x, q.y, q.z };
+		const RE::NiPoint3 uv = u.Cross(v);
+		const RE::NiPoint3 uuv = u.Cross(uv);
+		return v + uv * (2.0f * q.w) + uuv * 2.0f;
+	}
+
+	// Skyrim heading convention: yaw 0 faces +Y, yaw increases turning right;
+	// horizontal forward = (sin(yaw), cos(yaw)).
+	RE::NiPoint3 ForwardFromYawPitch(float a_yaw, float a_pitch)
+	{
+		const float cp = std::cos(a_pitch);
+		return RE::NiPoint3{ std::sin(a_yaw) * cp, std::cos(a_yaw) * cp, std::sin(a_pitch) };
 	}
 
 	bool Executable(std::uintptr_t a_address) noexcept
@@ -201,15 +221,15 @@ namespace VE
 			g_savedTarget = cam->cameraTarget;
 			g_savedState = cam->currentState;
 		}
-		// Third person + hooked free-camera state. No dancer target: the pose
-		// is authored solely from the fixed C-position orbit.
+		// Third person + hooked free-camera state. The pose is authored by
+		// the free camera (mouse look + WASD position), never auto-aimed.
 		cam->ForceThirdPerson();
 		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 			cam->cameraTarget = player->GetHandle();
 		}
 		cam->SetState(freeState);
 		g_owned.store(true, std::memory_order_release);
-		spdlog::info("[VictoryEncore] camera ownership taken (SetState kFree, C-position orbit)");
+		spdlog::info("[VictoryEncore] camera ownership taken (SetState kFree, free camera)");
 		return true;
 	}
 
@@ -251,7 +271,6 @@ namespace VE
 			g_poseRot = QuatFromForwardUp(a_forward, { 0.0f, 0.0f, 1.0f });
 			g_poseValid = true;
 		}
-		lastPosePos = a_worldPos;
 		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
 			if (a_fov > 10.0f && a_fov < 130.0f) {
 				cam->worldFOV = a_fov;
@@ -259,212 +278,99 @@ namespace VE
 		}
 	}
 
-	// Radius/height frame the whole 1-10 formation: companion rings of
-	// 150 (first 6 in add order) and 245 (remaining, up to 9 companions).
-	// A solo dancer (count == 1) gets a tight orbit so the camera stays
-	// around the performer instead of sweeping past nearby buildings.
-	void LDACameraController::PauseOrbit(bool a_paused)
+	// Default free camera: takes over at the engine's current default pose.
+	// From then on the camera is completely free — mouse turns the view,
+	// WASD moves the position. No dance-preset track, no orbit, no actor
+	// lock, and nothing auto-faces a dancer.
+	void LDACameraController::StartFreeCamera()
 	{
-		const bool changed = orbitPaused != a_paused;
-		orbitPaused = a_paused;
-		if (a_paused) {
-			// Freeze the automatic motion; the current pose is re-applied
-			// every frame by Update so the shot stays completely stable.
-			returning = false;
+		auto* cam = RE::PlayerCamera::GetSingleton();
+		if (!cam) return;
+		RE::NiPoint3 pos{};
+		RE::NiQuaternion rot{};
+		if (cam->currentState) {
+			cam->currentState->GetTranslation(pos);
+			cam->currentState->GetRotation(rot);
 		}
-		if (changed) {
-			spdlog::info("[VictoryEncore] automatic orbit {}",
-				a_paused ? "paused (intro hold)" : "resumed");
+		if (pos.x == 0.0f && pos.y == 0.0f && pos.z == 0.0f) {
+			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+				pos = player->GetPosition();
+				pos.z += 120.0f;
+			}
 		}
-	}
-
-	void LDACameraController::StartOrbit(const RE::NiPoint3& a_center, int a_count)
-	{
-		if (a_count < 1 || a_count > kMaxFormationDancers) {
-			Stop();
-			return;
-		}
-		orbitPaused = false;
-		orbitCenter = a_center;
-		orbitCount = a_count;
-		orbitFollowsActor = false;
-		orbitActor = {};
-		const int companions = a_count - 1;
-		if (companions <= 0) {
-			orbitRadius = 185.0f;
-			orbitHeight = 85.0f;
-		} else {
-			const int rings = companions <= 6 ? 1 : 2;
-			const float outerRingRadius = 150.0f + static_cast<float>(rings - 1) * 95.0f;
-			orbitRadius = outerRingRadius + 170.0f;
-			orbitHeight = 120.0f + static_cast<float>(rings - 1) * 35.0f;
-		}
-		orbitAngle = 0.0f;
+		const RE::NiPoint3 fwd = RotateByQuat(rot, RE::NiPoint3{ 1.0f, 0.0f, 0.0f });
+		freePos = pos;
+		yaw = std::atan2(fwd.x, fwd.y);
+		pitch = std::asin((std::clamp)(fwd.z, -1.0f, 1.0f));
+		fov = (cam->worldFOV > 10.0f && cam->worldFOV < 130.0f) ? cam->worldFOV : 70.0f;
 		active = true;
-		manualActive = false;
-		returning = false;
-		resumeOffset = { 0.0f, 0.0f, 0.0f };
+		float dx = 0.0f, dy = 0.0f;
+		SessionInputGate::Get().TakeMouseDelta(dx, dy); // drop stale look input
 		BeginOwnership();
-		spdlog::info("[VictoryEncore] C-position 360 orbit started: center=({:.0f}, {:.0f}, {:.0f}) "
-		             "count={} radius={:.0f} height={:.0f}",
-			a_center.x, a_center.y, a_center.z, a_count, orbitRadius, orbitHeight);
+		ApplyPose(freePos, ForwardFromYawPitch(yaw, pitch), fov);
+		spdlog::info("[VictoryEncore] free camera started: pos=({:.0f}, {:.0f}, {:.0f}) "
+		             "yaw={:.1f} pitch={:.1f} (mouse = look, WASD = move position)",
+			freePos.x, freePos.y, freePos.z, yaw / kDegToRad, pitch / kDegToRad);
 	}
 
-	// Locked orbit around a live actor: the center is re-read from the actor
-	// every frame, so the camera stays on the dancer throughout the dance
-	// (and on the replay target during a victory intro).
-	void LDACameraController::StartActorOrbit(RE::Actor* a_actor, float a_radius,
-		float a_height, bool a_resetAngle)
-	{
-		if (!a_actor) {
-			Stop();
-			return;
-		}
-		const RE::NiPoint3 pos = a_actor->GetPosition();
-		orbitActor = a_actor->GetHandle();
-		orbitFollowsActor = true;
-		orbitCenter = pos;
-		orbitCount = 1;
-		orbitPaused = false;
-		orbitRadius = a_radius;
-		orbitHeight = a_height;
-		if (a_resetAngle) orbitAngle = 0.0f;
-		active = true;
-		manualActive = false;
-		returning = false;
-		resumeOffset = { 0.0f, 0.0f, 0.0f };
-		BeginOwnership();
-		spdlog::info("[VictoryEncore] actor-locked 360 orbit started: target='{}' at "
-		             "({:.0f}, {:.0f}, {:.0f}) radius={:.0f} height={:.0f}",
-			a_actor->GetName(), pos.x, pos.y, pos.z, orbitRadius, orbitHeight);
-	}
-
-	// Manual camera control: LMB engages, RMB resumes the automatic orbit.
-	//   W = rise (+Z), S = descend (-Z), A = strafe left, D = strafe right
-	//   Q / E are reserved for other direction controls (unbound here).
-	void LDACameraController::UpdateManual(float a_delta)
-	{
-		if (!active) return;
-
-		const bool lmb = Platform::IsKeyDown(VK_LBUTTON);
-		const bool rmb = Platform::IsKeyDown(VK_RBUTTON);
-		if (lmb && !lmbWasDown && !manualActive) {
-			manualActive = true;
-			returning = false;
-			resumeOffset = { 0.0f, 0.0f, 0.0f };
-			manualPos = lastPosePos;
-			manualFwd = { 1.0f, 0.0f, 0.0f };
-			if (auto* cam = RE::PlayerCamera::GetSingleton()) {
-				// Current look direction from the published pose.
-				RE::NiPoint3 focus{ orbitCenter.x, orbitCenter.y, orbitCenter.z + 105.0f };
-				manualFwd = focus - manualPos;
-			}
-			if (manualFwd.Length() < 1e-4f) manualFwd = { 1.0f, 0.0f, 0.0f };
-			else manualFwd = manualFwd / manualFwd.Length();
-			spdlog::info("[VictoryEncore] manual camera engaged (LMB: W/S up/down, A/D left/right)");
-		}
-		if (rmb && !rmbWasDown && manualActive) {
-			manualActive = false;
-			returning = true;
-			resumeOffset = manualPos - lastPosePos;
-			spdlog::info("[VictoryEncore] automatic C-position orbit resumed (RMB)");
-		}
-		lmbWasDown = lmb;
-		rmbWasDown = rmb;
-
-		if (manualActive) {
-			const bool up = Platform::IsKeyDown('W');
-			const bool down = Platform::IsKeyDown('S');
-			const bool left = Platform::IsKeyDown('A');
-			const bool right = Platform::IsKeyDown('D');
-			// Q / E reserved for other direction controls.
-			RE::NiPoint3 rightVec = RE::NiPoint3{ 0.0f, 0.0f, 1.0f }.Cross(manualFwd);
-			if (rightVec.Length() < 1e-4f) rightVec = { 0.0f, 1.0f, 0.0f };
-			else rightVec = rightVec / rightVec.Length();
-			RE::NiPoint3 dir{};
-			if (up) dir.z += 1.0f;
-			if (down) dir.z -= 1.0f;
-			if (right) dir = dir + rightVec;
-			if (left) dir = dir - rightVec;
-			if (dir.Length() > 1e-4f) {
-				dir = dir / dir.Length();
-				constexpr float kManualSpeed = 260.0f; // units per second
-				manualPos = manualPos + dir * (kManualSpeed * a_delta);
-			}
-			return;
-		}
-		if (returning) {
-			const float decay = std::exp(-a_delta * 4.0f);
-			resumeOffset = resumeOffset * decay;
-			if (resumeOffset.Length() < 1.0f) {
-				resumeOffset = { 0.0f, 0.0f, 0.0f };
-				returning = false;
-			}
-		}
-	}
-
+	// Free-camera update:
+	//   Mouse   : turns the view (yaw / pitch); the only thing that rotates it.
+	//   W / S   : move camera up / down
+	//   A / D   : move camera left / right (camera-relative, no view change)
+	// Q / E have no function.
 	void LDACameraController::Update(float a_delta)
 	{
-		if (!active || orbitCount < 1 || orbitCount > kMaxFormationDancers) {
-			Stop();
-			return;
-		}
+		if (!active) return;
 		if (!g_owned.load(std::memory_order_acquire)) {
 			if (!BeginOwnership()) return;
 		}
 		EnsureOwned();
 
-		if (orbitFollowsActor) {
-			auto* target = orbitActor.get().get();
-			if (!target) {
-				Stop();
-				return;
+		// Ignore camera input while an in-game menu is open (free cursor).
+		auto* ui = RE::UI::GetSingleton();
+		const bool menuOpen = ui && ui->IsShowingMenus();
+
+		float dx = 0.0f, dy = 0.0f;
+		SessionInputGate::Get().TakeMouseDelta(dx, dy);
+		if (menuOpen) {
+			dx = 0.0f;
+			dy = 0.0f;
+		}
+		yaw += dx * kLookSensitivity;
+		pitch = (std::clamp)(pitch + dy * kLookSensitivity, -kMaxPitch, kMaxPitch);
+		if (yaw > kPi) yaw -= 2.0f * kPi;
+		if (yaw < -kPi) yaw += 2.0f * kPi;
+
+		const bool rise = !menuOpen && Platform::IsKeyDown('W');
+		const bool descend = !menuOpen && Platform::IsKeyDown('S');
+		const bool left = !menuOpen && Platform::IsKeyDown('A');
+		const bool right = !menuOpen && Platform::IsKeyDown('D');
+		if (rise || descend || left || right) {
+			// Horizontal right vector for the current heading: facing is
+			// (sin yaw, cos yaw), so right is (cos yaw, -sin yaw).
+			const float cy = std::cos(yaw);
+			const float sy = std::sin(yaw);
+			RE::NiPoint3 move{};
+			if (rise) move.z += 1.0f;
+			if (descend) move.z -= 1.0f;
+			if (right) { move.x += cy; move.y -= sy; }
+			if (left) { move.x -= cy; move.y += sy; }
+			const float len = move.Length();
+			if (len > 1e-4f) {
+				move = move / len;
+				freePos = freePos + move * (kMoveSpeed * a_delta);
 			}
-			// Track the live dancing character every frame.
-			orbitCenter = target->GetPosition();
 		}
-
-		UpdateManual(a_delta);
-
-		if (manualActive) {
-			// The automatic orbit is frozen while the user steers manually.
-			ApplyPose(manualPos, manualFwd, 70.0f);
-			return;
-		}
-
-		// Continuous 360-degree orbit around the current center: the fixed
-		// C-position point for a victory formation, or the live dance target
-		// for preview. While paused (victory intro) the angle is frozen and
-		// the same steady pose is re-applied every frame.
-		if (!orbitPaused) {
-			orbitAngle += Settings::Get().cameraOrbitSpeed * kDegToRad * a_delta;
-			if (orbitAngle >= 2.0f * kPi) orbitAngle -= 2.0f * kPi;
-		}
-		const RE::NiPoint3 worldPos{ orbitCenter.x + std::cos(orbitAngle) * orbitRadius,
-			orbitCenter.y + std::sin(orbitAngle) * orbitRadius,
-			orbitCenter.z + orbitHeight };
-		const RE::NiPoint3 focus{ orbitCenter.x, orbitCenter.y, orbitCenter.z + 105.0f };
-		RE::NiPoint3 forward = focus - worldPos;
-		if (forward.Length() > 1e-4f) {
-			forward = forward / forward.Length();
-		}
-		ApplyPose(worldPos + resumeOffset, forward, 70.0f);
+		ApplyPose(freePos, ForwardFromYawPitch(yaw, pitch), fov);
 	}
 
 	void LDACameraController::Stop()
 	{
 		Restore();
 		active = false;
-		orbitCount = 0;
-		orbitPaused = false;
-		orbitFollowsActor = false;
-		orbitActor = {};
-		manualActive = false;
-		lmbWasDown = false;
-		rmbWasDown = false;
-		returning = false;
-		manualPos = { 0.0f, 0.0f, 0.0f };
-		resumeOffset = { 0.0f, 0.0f, 0.0f };
+		freePos = {};
+		yaw = 0.0f;
+		pitch = 0.0f;
 	}
 
 	void LDACameraController::Restore()

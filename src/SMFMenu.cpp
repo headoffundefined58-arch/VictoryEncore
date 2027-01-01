@@ -277,7 +277,8 @@ namespace VE
 			// 1-10 person battle formation preset.
 			// Slot order = add order: the player is fixed at C; companions
 			// approach C in add order and arrange around it. No per-dancer
-			// placement and no camera anchor — the camera orbits C itself.
+			// placement and no camera anchor — the showcase uses the default
+			// free camera (mouse look + WASD position).
 			// Render callbacks only read a published snapshot and send
 			// deferred requests; all live game-object work happens on the
 			// engine update thread in Showcase::OnFrame.
@@ -433,10 +434,6 @@ namespace VE
 						}
 					}
 					g_api.separator();
-					if (g_api.sliderFloat(T(Str::ManualCameraIdle), &cfg.manualCameraIdleTimeout,
-						1.0f, 20.0f, "%.1fs", 0)) {
-						MarkDirty();
-					}
 
 					g_api.separatorText(T(Str::DanceAndMusic));
 					// Stop preview sits at the top so the user can immediately stop

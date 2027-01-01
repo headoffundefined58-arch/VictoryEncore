@@ -30,7 +30,6 @@ namespace
 		"Enable NPC Victory Showcase",
 		"Add Dance Partners",
 		"No followers in your party",
-		"Restore Idle Standby Camera",
 		"Dance & Music",
 		"Select Dance",
 		"Dance List",

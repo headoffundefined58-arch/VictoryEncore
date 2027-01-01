@@ -15,7 +15,6 @@ namespace VE
 			NpcVictory,
 			AddPartners,
 			NoFollowers,
-			ManualCameraIdle,
 			DanceAndMusic,
 			SelectDance,
 			DanceList,

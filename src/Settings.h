@@ -66,8 +66,6 @@ namespace VE
 		bool        finisherPriority{ true };
 		bool        useCorpseTarget{ false };
 		float       introReplaySeconds{ 6.0f };
-		float       manualCameraIdleTimeout{ 4.0f };
-		float       cameraOrbitSpeed{ 18.0f };
 		// Independent idle cinematic camera (no authored dance camera track
 		// AND player idle only). Disabled = vanilla idle camera stays intact.
 		bool        idleCinematicCamera{ true };

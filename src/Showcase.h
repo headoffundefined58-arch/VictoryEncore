@@ -152,6 +152,7 @@ namespace VE
 		float                                lastHeartbeat{ 0.0f };
 		float                                phaseTime{ 0.0f };
 		float                                musicTimer{ 0.0f };
+		float                                lastMusicPos{ 0.0f };
 		float                                introEnd{ 0.0f };
 		float                                songDuration{ 0.0f };
 
@@ -177,13 +178,13 @@ namespace VE
 		// Persistent add-order list (up to 10). Slot order = companion order.
 		std::array<RE::ActorHandle, kActorSlots> slotActors{};
 		std::vector<ApproachState>           approachQueue{};
-		// Fixed C-position point of the current final formation; the camera
-		// orbits this point, never an individual dancer.
+		// Fixed C-position point of the current final formation; companions
+		// approach and surround this point.
 		RE::NiPoint3                         cCenter{};
 		float                                cYaw{ 0.0f };
-		// Victory intro: kill-replay events play in the current view on
-		// non-dancing actors while the auto orbit is held steady; the dance
-		// itself runs from the first frame of the music and is never restarted.
+		// Victory intro: kill-replay events play in the current view while
+		// the dance itself runs from the first frame of the music and is
+		// never restarted. The free camera stays under player control.
 		bool                                 introReplayActive{ false };
 		bool                                 introSegmentStarted{ false };
 
