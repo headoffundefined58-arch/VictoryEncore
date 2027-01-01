@@ -71,6 +71,12 @@ namespace VE
 		// angle captured from the player's feet, and one slot is the camera
 		// anchor (CameraAnchorSelection).
 		static constexpr int kActorSlots = 5;
+		struct SlotCandidate
+		{
+			RE::ActorHandle handle{};
+			std::string     name{};
+			bool            isPlayer{ false };
+		};
 		enum class ActorAction : int
 		{
 			None = 0,
