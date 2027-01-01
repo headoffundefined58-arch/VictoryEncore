@@ -259,21 +259,46 @@ namespace VE
 		}
 	}
 
-	// Orbit radius/height frame the whole 1-10 formation: companion rings of
+	// Radius/height frame the whole 1-10 formation: companion rings of
 	// 150 (first 6 in add order) and 245 (remaining, up to 9 companions).
+	// A solo dancer (count == 1) gets a tight orbit so the camera stays
+	// around the performer instead of sweeping past nearby buildings.
+	void LDACameraController::PauseOrbit(bool a_paused)
+	{
+		const bool changed = orbitPaused != a_paused;
+		orbitPaused = a_paused;
+		if (a_paused) {
+			// Freeze the automatic motion; the current pose is re-applied
+			// every frame by Update so the shot stays completely stable.
+			returning = false;
+		}
+		if (changed) {
+			spdlog::info("[VictoryEncore] automatic orbit {}",
+				a_paused ? "paused (intro hold)" : "resumed");
+		}
+	}
+
 	void LDACameraController::StartOrbit(const RE::NiPoint3& a_center, int a_count)
 	{
 		if (a_count < 1 || a_count > kMaxFormationDancers) {
 			Stop();
 			return;
 		}
+		orbitPaused = false;
 		orbitCenter = a_center;
 		orbitCount = a_count;
+		orbitFollowsActor = false;
+		orbitActor = {};
 		const int companions = a_count - 1;
-		const int rings = companions <= 6 ? 1 : 2;
-		const float outerRingRadius = 150.0f + static_cast<float>(rings - 1) * 95.0f;
-		orbitRadius = outerRingRadius + 180.0f;
-		orbitHeight = 135.0f + static_cast<float>(rings - 1) * 35.0f;
+		if (companions <= 0) {
+			orbitRadius = 185.0f;
+			orbitHeight = 85.0f;
+		} else {
+			const int rings = companions <= 6 ? 1 : 2;
+			const float outerRingRadius = 150.0f + static_cast<float>(rings - 1) * 95.0f;
+			orbitRadius = outerRingRadius + 170.0f;
+			orbitHeight = 120.0f + static_cast<float>(rings - 1) * 35.0f;
+		}
 		orbitAngle = 0.0f;
 		active = true;
 		manualActive = false;
@@ -283,6 +308,35 @@ namespace VE
 		spdlog::info("[VictoryEncore] C-position 360 orbit started: center=({:.0f}, {:.0f}, {:.0f}) "
 		             "count={} radius={:.0f} height={:.0f}",
 			a_center.x, a_center.y, a_center.z, a_count, orbitRadius, orbitHeight);
+	}
+
+	// Locked orbit around a live actor: the center is re-read from the actor
+	// every frame, so the camera stays on the dancer throughout the dance
+	// (and on the replay target during a victory intro).
+	void LDACameraController::StartActorOrbit(RE::Actor* a_actor, float a_radius,
+		float a_height, bool a_resetAngle)
+	{
+		if (!a_actor) {
+			Stop();
+			return;
+		}
+		const RE::NiPoint3 pos = a_actor->GetPosition();
+		orbitActor = a_actor->GetHandle();
+		orbitFollowsActor = true;
+		orbitCenter = pos;
+		orbitCount = 1;
+		orbitPaused = false;
+		orbitRadius = a_radius;
+		orbitHeight = a_height;
+		if (a_resetAngle) orbitAngle = 0.0f;
+		active = true;
+		manualActive = false;
+		returning = false;
+		resumeOffset = { 0.0f, 0.0f, 0.0f };
+		BeginOwnership();
+		spdlog::info("[VictoryEncore] actor-locked 360 orbit started: target='{}' at "
+		             "({:.0f}, {:.0f}, {:.0f}) radius={:.0f} height={:.0f}",
+			a_actor->GetName(), pos.x, pos.y, pos.z, orbitRadius, orbitHeight);
 	}
 
 	// Manual camera control: LMB engages, RMB resumes the automatic orbit.
@@ -359,6 +413,17 @@ namespace VE
 			if (!BeginOwnership()) return;
 		}
 		EnsureOwned();
+
+		if (orbitFollowsActor) {
+			auto* target = orbitActor.get().get();
+			if (!target) {
+				Stop();
+				return;
+			}
+			// Track the live dancing character every frame.
+			orbitCenter = target->GetPosition();
+		}
+
 		UpdateManual(a_delta);
 
 		if (manualActive) {
@@ -367,11 +432,14 @@ namespace VE
 			return;
 		}
 
-		// Continuous 360-degree orbit around the fixed C-position point.
-		// No dancer position/rotation is read here: the subject is the
-		// formation center, never an individual dancer.
-		orbitAngle += Settings::Get().cameraOrbitSpeed * kDegToRad * a_delta;
-		if (orbitAngle >= 2.0f * kPi) orbitAngle -= 2.0f * kPi;
+		// Continuous 360-degree orbit around the current center: the fixed
+		// C-position point for a victory formation, or the live dance target
+		// for preview. While paused (victory intro) the angle is frozen and
+		// the same steady pose is re-applied every frame.
+		if (!orbitPaused) {
+			orbitAngle += Settings::Get().cameraOrbitSpeed * kDegToRad * a_delta;
+			if (orbitAngle >= 2.0f * kPi) orbitAngle -= 2.0f * kPi;
+		}
 		const RE::NiPoint3 worldPos{ orbitCenter.x + std::cos(orbitAngle) * orbitRadius,
 			orbitCenter.y + std::sin(orbitAngle) * orbitRadius,
 			orbitCenter.z + orbitHeight };
@@ -388,6 +456,9 @@ namespace VE
 		Restore();
 		active = false;
 		orbitCount = 0;
+		orbitPaused = false;
+		orbitFollowsActor = false;
+		orbitActor = {};
 		manualActive = false;
 		lmbWasDown = false;
 		rmbWasDown = false;

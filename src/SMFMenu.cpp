@@ -448,6 +448,13 @@ namespace VE
 					RenderMusicList();
 
 					RenderTroupe();
+					// Dancer casting for the 1-10 formation preset lives in the
+					// same settings panel under one "Dance Formation" heading;
+					// it only appears when the troupe allows more than 2 dancers.
+					if (cfg.maxDancers > 2) {
+						g_api.separatorText(T(Str::ActorManagementTitle));
+						RenderActorManager();
+					}
 					RenderStageSettings();
 				} catch (...) {
 					// Never let an exception escape into SMF's ImGui frame.
@@ -467,10 +474,6 @@ namespace VE
 			sectionPath = std::string(I18n::T(I18n::Str::MenuTitle)) + "/" +
 				I18n::T(I18n::Str::StageSettings);
 			g_api.addSectionItem(sectionPath.c_str(), &RenderPage);
-			static std::string actorSectionPath;
-			actorSectionPath = std::string(I18n::T(I18n::Str::MenuTitle)) + "/" +
-				I18n::T(I18n::Str::ActorManagementTitle);
-			g_api.addSectionItem(actorSectionPath.c_str(), &RenderActorManager);
 			if (g_api.registerHud && g_api.getForegroundDrawList &&
 				g_api.drawListAddText && g_api.calcTextSize) {
 				g_hudId = g_api.registerHud(&RenderVolumeToast);

@@ -752,9 +752,14 @@ namespace VE
 		BuildMontagePlan(introEnd);
 		planIndex = 0;
 		musicTimer = 0.0f;
-		montageTime = 0.0f;
-		phase = Phase::kMontage;
+		// Victory starts directly in the dance phase: the choreography runs
+		// from the very first frame of the music and is never interrupted or
+		// restarted. The intro only replays captured kill events in the
+		// current view while the auto orbit holds its opening pose.
+		phase = Phase::kDance;
 		phaseTime = 0.0f;
+		introReplayActive = false;
+		introSegmentStarted = false;
 
 		// 1-10 person formation: winners + configured dance partners are the
 		// add-order candidate pool; AddStagePerformers fixes the C actor first.
@@ -828,7 +833,15 @@ namespace VE
 				}
 			}
 		}
-		TriggerSegment(0);
+		// Dance starts with the music: the clock is driven by the audio
+		// position every frame, so the intro never delays the choreography.
+		BeginDanceStage();
+		if (introEnd > 0.01f) {
+			// Intro: auto orbit pauses immediately at its opening pose and
+			// stays completely stable until the intro ends.
+			LDACameraController::Get().PauseOrbit(true);
+			introReplayActive = true;
+		}
 
 		spdlog::info("[VictoryEncore] SHOWCASE START: winners={} lead='{}' npcMode={} kills={} "
 		             "song='{}' token={} mode={} intro={:.2f}s duration={:.2f}s segments={} dancers={} "
@@ -1124,13 +1137,30 @@ namespace VE
 	{
 		if (a_index >= plan.size()) return;
 		const auto& item = plan[a_index];
-		auto* target = item.holder.get();
-		if (!target) target = item.performer.get();
-		if (!target && !npcMode && Settings::Get().useCorpseTarget) {
-			target = lastVictim.get();
+		// Replay content must never interrupt a dancer: stage performers are
+		// skipped as replay targets (their dance animation stays continuous).
+		const auto dancing = [&](RE::Actor* a_actor) {
+			if (!a_actor) return false;
+			for (const auto& handle : stagePerformers) {
+				if (handle.get() == a_actor) return true;
+			}
+			return false;
+		};
+		RE::Actor* target = nullptr;
+		if (auto* h = item.holder.get(); h && !dancing(h)) target = h;
+		if (!target) {
+			if (auto* p = item.performer.get(); p && !dancing(p)) target = p;
 		}
-		if (!target) target = winner.get();
-		if (!target) return;
+		if (!target && !npcMode && Settings::Get().useCorpseTarget) {
+			if (auto* v = lastVictim.get(); v && !dancing(v)) target = v;
+		}
+		if (!target) {
+			spdlog::debug("[VictoryEncore] replay segment {}/{} skipped: target is dancing",
+				a_index + 1, plan.size());
+			return;
+		}
+		// Plays in the current view: the camera stays where it is (no
+		// follow/refocus), the kill replay simply happens inside the frame.
 		target->NotifyAnimationGraph(RE::BSFixedString(item.event.c_str()));
 		spdlog::debug("[VictoryEncore] replay segment {}/{}: {}{} on {}",
 			a_index + 1, plan.size(), item.finisher ? "[finisher] " : "[attack] ",
@@ -1141,6 +1171,8 @@ namespace VE
 	{
 		phase = Phase::kFadeOut;
 		phaseTime = 0.0f;
+		introReplayActive = false;
+		introSegmentStarted = false;
 		StopMusic();
 		LDACameraController::Get().Stop();
 		ClearDance();
@@ -1153,6 +1185,8 @@ namespace VE
 
 	void Showcase::Abort()
 	{
+		introReplayActive = false;
+		introSegmentStarted = false;
 		StopMusic();
 		LDACameraController::Get().Stop();
 		ClearDance();
@@ -1240,30 +1274,6 @@ namespace VE
 		volMinusWasDown = minus;
 	}
 
-	void Showcase::UpdateMontage(float a_delta)
-	{
-		phaseTime += a_delta;
-		montageTime += a_delta;
-		musicTimer = MusicPosition();
-		if (!plan.empty() && segmentTimes.size() == plan.size()) {
-			while (planIndex + 1 < plan.size() && montageTime >= segmentTimes[planIndex + 1]) {
-				++planIndex;
-				TriggerSegment(planIndex);
-			}
-		}
-		if (montageTime >= introEnd) {
-			// Intro replay may have overridden the dancer's graph with killmove /
-			// attack events; once the body of the song begins, hand every dancer
-			// to the LDA:R OAR session (faction + token + idle kick).
-			// The C-position 360 orbit stays active across the transition.
-			BeginDanceStage();
-			phase = Phase::kDance;
-			phaseTime = 0.0f;
-			spdlog::info("[VictoryEncore] DANCE START at {:.2f}s / {:.2f}s song='{}'",
-				musicTimer, songDuration, currentSong ? currentSong->title : "?");
-		}
-	}
-
 	void Showcase::UpdateDance(float a_delta)
 	{
 		phaseTime += a_delta;
@@ -1271,6 +1281,27 @@ namespace VE
 		if (danceMode == DanceMode::kLdaR) {
 			LDAAnimationClock::Get().SetSeconds(musicTimer);
 			DancePlayback::Get().Update(a_delta);
+		}
+		// Intro replay runs in the background while the dancers keep dancing:
+		// the auto orbit is held steady and resumed smoothly at intro end.
+		if (introReplayActive) {
+			if (!introSegmentStarted) {
+				if (planIndex < plan.size()) TriggerSegment(planIndex);
+				introSegmentStarted = true;
+			}
+			if (!plan.empty() && segmentTimes.size() == plan.size()) {
+				while (planIndex + 1 < plan.size() && musicTimer >= segmentTimes[planIndex + 1]) {
+					++planIndex;
+					TriggerSegment(planIndex);
+				}
+			}
+			if (musicTimer >= introEnd) {
+				introReplayActive = false;
+				LDACameraController::Get().ResumeOrbit();
+				spdlog::info("[VictoryEncore] intro ended at {:.2f}s: kill replay off, "
+				             "auto orbit resumed, dance continues",
+					musicTimer);
+			}
 		}
 		LDACameraController::Get().Update(a_delta);
 		if (danceMode == DanceMode::kLdaR) {
@@ -1288,9 +1319,6 @@ namespace VE
 	void Showcase::TickPhase(float a_delta, RE::Actor*)
 	{
 		switch (phase) {
-		case Phase::kMontage:
-			UpdateMontage(a_delta);
-			break;
 		case Phase::kDance:
 			UpdateDance(a_delta);
 			break;
@@ -1344,9 +1372,19 @@ namespace VE
 		currentGoroshi = gs;
 		songDuration = song->duration;
 		lastDanceToken = a_token;
+		// Preview is purely for watching the dance: no intro kill replay,
+		// no montage plan; music and dance start together and run through.
+		plan.clear();
+		segmentTimes.clear();
+		planIndex = 0;
+		introEnd = 0.0f;
+		introReplayActive = false;
+		introSegmentStarted = false;
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
-		LDACameraController::Get().StartOrbit(cCenter, static_cast<int>(stagePerformers.size()));
+		// Camera locked onto the dancing character: tracks its live position
+		// each frame and stays focused on it for the whole 360-degree orbit.
+		LDACameraController::Get().StartActorOrbit(player, 190.0f, 85.0f);
 		BeginDanceStage();
 		const bool playing = danceMode == DanceMode::kGoroshi
 			? GoroshiAudio::Get().Play(Settings::Get().VolumeRatio())
@@ -1368,6 +1406,11 @@ namespace VE
 		if (!previewMode) return;
 		previewMode = false;
 		previewToken = 0;
+		introReplayActive = false;
+		introSegmentStarted = false;
+		plan.clear();
+		segmentTimes.clear();
+		planIndex = 0;
 		StopMusic();
 		LDACameraController::Get().Stop();
 		ClearDance();

@@ -105,7 +105,6 @@ namespace VE
 		enum class Phase
 		{
 			kIdle,
-			kMontage,
 			kDance,
 			kFadeOut,
 		};
@@ -152,7 +151,6 @@ namespace VE
 		float                                clock{ 0.0f };
 		float                                lastHeartbeat{ 0.0f };
 		float                                phaseTime{ 0.0f };
-		float                                montageTime{ 0.0f };
 		float                                musicTimer{ 0.0f };
 		float                                introEnd{ 0.0f };
 		float                                songDuration{ 0.0f };
@@ -183,6 +181,11 @@ namespace VE
 		// orbits this point, never an individual dancer.
 		RE::NiPoint3                         cCenter{};
 		float                                cYaw{ 0.0f };
+		// Victory intro: kill-replay events play in the current view on
+		// non-dancing actors while the auto orbit is held steady; the dance
+		// itself runs from the first frame of the music and is never restarted.
+		bool                                 introReplayActive{ false };
+		bool                                 introSegmentStarted{ false };
 
 		std::unordered_set<std::string>      knownKillmoves{};
 		std::vector<CapturedAction>          plan{};
@@ -249,7 +252,6 @@ namespace VE
 		void StopMusic();
 		void RestoreCamera();
 		void TriggerSegment(std::size_t a_index);
-		void UpdateMontage(float a_delta);
 		void UpdateDance(float a_delta);
 
 		[[nodiscard]] bool IsKillmoveEvent(const char* a_event) const;

@@ -66,7 +66,7 @@ namespace
 		"Trigger Random Dance On Victory",
 		"Use Custom Music",
 		"Custom Music Track",
-		"Formation (1-10)##FormationManager",
+		"Dance Formation",
 		"Performers",
 		"Empty",
 		"C position (center)",

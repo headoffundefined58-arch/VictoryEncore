@@ -10,9 +10,20 @@ namespace VE
 	public:
 		static LDACameraController& Get();
 
-		// Starts the full 360-degree orbit around a fixed C-position point.
-		// Active only when 1 <= a_count <= 10 (formation preset range).
+		// Victory showcase (1-10 formation): full 360-degree orbit around
+		// the fixed C-position point. Never follows an individual dancer.
 		void  StartOrbit(const RE::NiPoint3& a_center, int a_count);
+		// Dance preview (and intro replay): orbit locked onto a live actor.
+		// The orbit center is re-read from the actor every frame and the
+		// camera always faces it, so the dancer can never leave the frame.
+		void  StartActorOrbit(RE::Actor* a_actor, float a_radius, float a_height,
+			bool a_resetAngle = true);
+		// Intro hold: freeze the automatic orbit at its current angle while
+		// keeping the camera pose stable; resuming continues from that angle
+		// with no jump.
+		void  PauseOrbit(bool a_paused);
+		void  ResumeOrbit() { PauseOrbit(false); }
+		[[nodiscard]] bool IsOrbitPaused() const noexcept { return orbitPaused; }
 		void  Update(float a_delta);
 		void  Stop();
 
@@ -43,11 +54,14 @@ namespace VE
 		LDACameraController(const LDACameraController&) = delete;
 		LDACameraController& operator=(const LDACameraController&) = delete;
 
-		RE::NiPoint3  orbitCenter{};   // fixed C-position point (never moves with dancers)
+		RE::NiPoint3  orbitCenter{};   // fixed C point or followed actor's live position
+		RE::ActorHandle orbitActor{}; // live target for preview / intro replay orbit
+		bool          orbitFollowsActor{ false };
 		float         orbitAngle{ 0.0f };
 		float         orbitRadius{ 330.0f };
 		float         orbitHeight{ 135.0f };
 		int           orbitCount{ 0 };
+		bool          orbitPaused{ false };
 		RE::NiPoint3  lastPosePos{};   // last pose published through ApplyPose
 		RE::NiPoint3  manualPos{};     // absolute manual camera position
 		RE::NiPoint3  manualFwd{};     // camera direction captured on engage
