@@ -160,6 +160,7 @@ namespace VE
 		bool                                 victoryArmed{ false };
 		float                                combatEndTimer{ 0.0f };
 		float                                lastPartyKillTime{ -100.0f };
+		float                                lastVictoryBlockLog{ -100.0f };
 		int                                  killCount{ 0 };
 		std::vector<RE::NiPointer<RE::Actor>> roster{};
 		std::vector<CapturedAction>          captured{};
@@ -201,6 +202,8 @@ namespace VE
 		const GoroshiSong*                   currentGoroshi{ nullptr };
 		FacialTrack                          currentFacialTrack{};
 		std::uint64_t                        danceEpoch{ 0 };
+
+		RE::BGSKeyword*                      humanoidKeyword{ nullptr };
 
 		bool                                 controlsLocked{ false };
 		bool                                 spaceWasDown{ false };

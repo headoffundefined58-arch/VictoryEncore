@@ -506,6 +506,7 @@ namespace VE
 		lastPartyKiller = RE::NiPointer<RE::Actor>{ a_killer };
 		victoryArmed = true;
 		combatEndTimer = 0.0f;
+		if (a_killer == RE::PlayerCharacter::GetSingleton()) playerEngaged = true;
 		if (a_killer->IsPlayerTeammate()) {
 			lastFollowerKiller = RE::NiPointer<RE::Actor>{ a_killer };
 			engagedFollowers.insert(a_killer);
@@ -1163,6 +1164,14 @@ namespace VE
 		planIndex = 0;
 		winner.reset();
 		npcMode = false;
+		// Clear pending encounter state so the next battle can arm cleanly.
+		victoryArmed = false;
+		roster.clear();
+		playerEngaged = false;
+		engagedFollowers.clear();
+		engagedAllies.clear();
+		killCount = 0;
+		lastPartyKillTime = -100.0f;
 	}
 
 	void Showcase::RestoreCamera()
@@ -1501,6 +1510,7 @@ namespace VE
 		}
 
 		const auto hostileToParty = [&](RE::Actor* a_actor) {
+			if (!a_actor) return false;
 			if (a_actor->IsHostileToActor(player)) return true;
 			for (const auto& handle : followers) {
 				if (auto* f = const_cast<RE::Actor*>(handle.get()); f && a_actor->IsHostileToActor(f)) {
@@ -1508,6 +1518,22 @@ namespace VE
 				}
 			}
 			return false;
+		};
+
+		// Skyrim's IsInCombat() flag lingers on the player/followers long after
+		// the last enemy dies. Arm and settle victory from live combat targets
+		// on either side, never from the raw lingering flag alone.
+		const auto targetsParty = [&](RE::Actor* a_actor) {
+			if (!a_actor) return false;
+			auto* target = a_actor->GetActorRuntimeData().currentCombatTarget.get().get();
+			if (!target || target->IsDead()) return false;
+			return target == player || target->IsPlayerTeammate() ||
+				engagedAllies.contains(target);
+		};
+		const auto partyTargetsHostile = [&](RE::Actor* a_member) {
+			if (!a_member) return false;
+			auto* target = a_member->GetActorRuntimeData().currentCombatTarget.get().get();
+			return target && !target->IsDead() && hostileToParty(target);
 		};
 
 		std::vector<RE::Actor*> activeHostiles{};
@@ -1527,11 +1553,24 @@ namespace VE
 			}
 		}
 
+		bool activeEngagement = false;
+		for (auto* actor : activeHostiles) {
+			if (targetsParty(actor)) { activeEngagement = true; break; }
+		}
+		if (!activeEngagement && (partyTargetsHostile(player) || followerInCombat)) {
+			if (partyTargetsHostile(player)) activeEngagement = true;
+			for (const auto& handle : followers) {
+				if (auto* f = handle.get(); f && partyTargetsHostile(f)) {
+					activeEngagement = true;
+					break;
+				}
+			}
+		}
+
 		const bool playerInCombat = player->IsInCombat();
-		const bool partyInCombat = (cfg.playerVictory && playerInCombat) ||
-		                           (cfg.followerVictory && followerInCombat) ||
-		                           (cfg.npcVictory && npcPartyInCombat) ||
-		                           (!activeHostiles.empty() && (cfg.playerVictory || cfg.followerVictory));
+		const bool partyInCombat = activeEngagement ||
+			(cfg.npcVictory && npcPartyInCombat) ||
+			(playerInCombat && !activeHostiles.empty() && !victoryArmed);
 
 		if (partyInCombat) {
 			if (!victoryArmed) {
@@ -1541,30 +1580,38 @@ namespace VE
 			combatEndTimer = 0.0f;
 			// Remember everyone currently fighting on the party's side; all
 			// of them are winners once the encounter clears.
-			if (playerInCombat) playerEngaged = true;
+			if (playerInCombat || partyTargetsHostile(player)) playerEngaged = true;
 			for (const auto& handle : followers) {
-				if (auto* f = handle.get(); f && f->IsInCombat() && f->IsPlayerTeammate()) {
+				if (auto* f = handle.get(); f && (f->IsInCombat() || partyTargetsHostile(f)) &&
+					f->IsPlayerTeammate()) {
 					engagedFollowers.insert(f);
 				}
 			}
 		} else if (victoryArmed) {
 			TrackDeaths(player);
 			combatEndTimer += a_delta;
-			// Only previously engaged hostiles decide victory; unrelated
-			// nearby NPCs must never block the settlement.
+			// Only previously engaged hostiles still targeting the party can
+			// hold back the settlement; fleeing/disengaged enemies must not.
 			bool engagedAlive = false;
 			for (const auto& handle : roster) {
 				if (auto* actor = handle.get(); actor && !actor->IsDead()) {
-					if (actor->IsInCombat() && hostileToParty(actor)) {
+					if (actor->IsInCombat() && hostileToParty(actor) && targetsParty(actor)) {
 						engagedAlive = true;
 						break;
 					}
 				}
 			}
-			const bool cleared = !engagedAlive &&
-				!HasActiveHostile(player, 4000.0f);
+			const bool activeHostileNear = HasActiveHostile(player, 4000.0f);
+			const bool cleared = !engagedAlive && !activeHostileNear;
 			const bool won = killCount >= cfg.minKills ||
 				(clock - lastPartyKillTime) <= 2.0f;
+			if (!cleared && combatEndTimer >= cfg.victoryDelay &&
+				clock - lastVictoryBlockLog >= 3.0f) {
+				lastVictoryBlockLog = clock;
+				spdlog::debug("[VictoryEncore] victory pending: kills={} engagedAlive={} "
+					"activeHostile={} timer={:.1f}s", killCount, engagedAlive,
+					activeHostileNear, combatEndTimer);
+			}
 			if (cleared && won && combatEndTimer >= cfg.victoryDelay) {
 				victoryArmed = false;
 				roster.clear();
