@@ -24,9 +24,16 @@ namespace VE
 		static Showcase& Get();
 
 		void RecordAction(const char* a_event, RE::Actor* a_performer);
+		// Binds a real kill to the winner's killing animation. Only the
+		// winning side enabled in the settings is recorded: the player when
+		// PlayerVictory is on, NPCs (followers / allied NPCs) when
+		// FollowerVictory or NpcVictory is on.
+		void NotifyWinnerKill(RE::Actor* a_killer, RE::Actor* a_victim);
 		void NotifyFollowerKill(RE::Actor* a_follower);
 		void NotifyPartyKill(RE::Actor* a_killer);
 		[[nodiscard]] bool ShouldCaptureFrom(RE::Actor* a_actor) const;
+		[[nodiscard]] bool IsEnabledWinner(RE::Actor* a_actor) const;
+		void EnsureSink(RE::Actor* a_actor);
 		[[nodiscard]] std::vector<std::string> GetFollowerNames() const;
 		void Initialize();
 		void Reset();
@@ -121,8 +128,10 @@ namespace VE
 			std::string                 event{};
 			RE::NiPointer<RE::Actor>    performer{};
 			RE::NiPointer<RE::Actor>    holder{};
+			RE::NiPointer<RE::Actor>    victim{};
 			float                       timestamp{ 0.0f };
 			bool                        finisher{ false };
+			bool                        kill{ false };
 		};
 
 		struct StageBackup
@@ -163,6 +172,10 @@ namespace VE
 		int                                  killCount{ 0 };
 		std::vector<RE::NiPointer<RE::Actor>> roster{};
 		std::vector<CapturedAction>          captured{};
+		// Most recent attack/finisher event per actor, kept briefly so a
+		// kill can be bound to the exact animation the winner performed.
+		std::vector<CapturedAction>          recentActions{};
+		std::unordered_set<RE::Actor*>       sinkAttached{};
 		RE::NiPointer<RE::Actor>             lastVictim{};
 		RE::NiPointer<RE::Actor>             lastFollowerKiller{};
 		RE::NiPointer<RE::Actor>             lastPartyKiller{};

@@ -34,12 +34,13 @@ namespace VE
 		void Start(const std::vector<RE::NiPointer<RE::Actor>>& a_performers, int a_token);
 		void Update(float a_delta);
 		void Stop();
+		// Re-assert the OAR dance idle on one actor (e.g. after a kill replay).
+		void KickIdle(RE::Actor* a_actor);
 
 		[[nodiscard]] bool Active() const noexcept { return active; }
 		[[nodiscard]] int  Token() const noexcept { return token; }
 
 	private:
-		void KickIdle(RE::Actor* a_actor);
 		void SetToken(int a_token);
 
 		std::vector<RE::NiPointer<RE::Actor>> performers{};
