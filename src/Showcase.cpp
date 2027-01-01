@@ -274,7 +274,7 @@ namespace VE
 			return a_actor->GetParentCell() == cell;
 		}
 		a_actor->SetPosition(p.position, true);
-		a_actor->SetAngle(p.angle);
+		a_actor->SetRotationZ(p.angle.z);
 		return true;
 	}
 
@@ -349,26 +349,15 @@ namespace VE
 		return snap;
 	}
 
-	// Candidates for slot assignment: the crosshair NPC first (LDA-R aims at
-	// an NPC), then the player, then every usable actor within 2000 units.
+	// Candidates for slot assignment: the player first, then every usable
+	// actor within 2000 units (LDA-R's "actors around you" casting pool).
 	std::vector<Showcase::SlotCandidate> Showcase::SlotCandidates() const
 	{
 		std::vector<SlotCandidate> out;
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		if (!player || !player->GetParentCell()) return out;
-		std::unordered_set<RE::Actor*> seen{};
-		if (auto* pick = RE::CrosshairPickData::GetSingleton()) {
-			if (auto ref = pick->GetActiveTarget().get()) {
-				if (auto* target = ref->As<RE::Actor>(); target && SlotUsable(target)) {
-					seen.insert(target);
-					out.push_back({ target->GetHandle(), std::string("[+] ") + target->GetName(), false });
-				}
-			}
-		}
-		if (!seen.contains(player)) {
-			seen.insert(player);
-			out.push_back({ player->GetHandle(), player->GetName(), true });
-		}
+		std::unordered_set<RE::Actor*> seen{ player };
+		out.push_back({ player->GetHandle(), player->GetName(), true });
 		const auto origin = player->GetPosition();
 		auto process = [&](RE::Actor* actor) {
 			if (!actor || !SlotUsable(actor) || seen.contains(actor)) return;
