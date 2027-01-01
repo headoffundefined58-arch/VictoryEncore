@@ -30,8 +30,9 @@ jobs:
       - name: Compile and run LDA:R catalog, camera, facial and intro replay tests
         shell: pwsh
         run: |
-          & cl /nologo /EHsc /std:c++23 /utf-8 /I src /I external -DVE_STANDALONE_LDA `
-            tests/lda_test.cpp src/LDACatalog.cpp /Fe:lda_test.exe
+          & cl /nologo /EHsc /std:c++23 /utf-8 /I src /I external `
+            -DVE_STANDALONE_LDA -DVE_STANDALONE_ANALYZER `
+            tests/lda_test.cpp src/LDACatalog.cpp src/MusicAnalyzer.cpp /Fe:lda_test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./lda_test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
