@@ -1,8 +1,8 @@
 #pragma once
 
+#include "DancePlayback.h"
 #include "GoroshiCatalog.h"
 #include "LDACatalog.h"
-#include "LDACamera.h"
 #include "Settings.h"
 
 #include <array>
@@ -219,6 +219,7 @@ namespace VE
 		const GoroshiSong*                   currentGoroshi{ nullptr };
 		FacialTrack                          currentFacialTrack{};
 		std::uint64_t                        danceEpoch{ 0 };
+		std::vector<DanceClockTarget>        danceClockTargets{};
 
 		RE::BGSKeyword*                      humanoidKeyword{ nullptr };
 

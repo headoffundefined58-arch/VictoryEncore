@@ -23,6 +23,12 @@ namespace VE
 	// the full authored choreography while the conditions hold.
 	// Like upstream, if the dance clips have not been generated ~1s after the
 	// kick, the idle event is re-sent a limited number of times.
+	struct DanceClockTarget
+	{
+		RE::NiPointer<RE::Actor> actor{};
+		const void*              character{ nullptr };
+	};
+
 	class DancePlayback
 	{
 	public:
@@ -32,7 +38,12 @@ namespace VE
 		[[nodiscard]] static bool Available();
 
 		void Start(const std::vector<RE::NiPointer<RE::Actor>>& a_performers, int a_token);
-		void Update(float a_delta);
+		// Guards dance priority against other animations stealing a dancer's
+		// idle: if a live clocked dance clip disappears for a performer while
+		// no intro kill replay is running, re-assert the OAR dance idle.
+		void Update(float a_delta,
+			const std::vector<DanceClockTarget>& a_targets,
+			bool a_reassert = true);
 		void Stop();
 		// Re-assert the OAR dance idle on one actor (e.g. after a kill replay).
 		void KickIdle(RE::Actor* a_actor);

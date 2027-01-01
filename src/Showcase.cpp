@@ -1180,9 +1180,13 @@ namespace VE
 			return;
 		}
 		std::vector<const void*> characters;
+		danceClockTargets.clear();
 		for (const auto& handle : stagePerformers) {
 			if (auto* actor = handle.get(); actor && !actor->IsDead()) {
-				if (const void* ch = CharacterInstance(actor)) characters.push_back(ch);
+				if (const void* ch = CharacterInstance(actor)) {
+					characters.push_back(ch);
+					danceClockTargets.push_back({ handle, ch });
+				}
 			}
 		}
 		++danceEpoch;
@@ -1258,6 +1262,7 @@ namespace VE
 			DancePlayback::Get().Stop();
 			LDAAnimationClock::Get().Stop();
 		}
+		danceClockTargets.clear();
 		LDAFacialController::Get().Stop();
 		UnlockControls();
 		for (const auto& handle : stagePerformers) {
@@ -1438,7 +1443,9 @@ namespace VE
 		lastMusicPos = pos;
 		if (danceMode == DanceMode::kLdaR) {
 			LDAAnimationClock::Get().SetSeconds(musicTimer);
-			DancePlayback::Get().Update(a_delta);
+			// During the intro the winner plays kill animations, which
+			// legitimately evicts the dance clip; do not fight those replays.
+			DancePlayback::Get().Update(a_delta, danceClockTargets, !introReplayActive);
 		}
 		// Intro: the enabled winner replays their own kill animation in the
 		// current view; everyone else keeps dancing, and the dance is

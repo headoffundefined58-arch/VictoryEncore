@@ -90,18 +90,20 @@ namespace VE
 		spdlog::info("[VictoryEncore] OAR DANCE START: token={} performers={} retries armed", token, performers.size());
 	}
 
-	void DancePlayback::Update(float a_delta)
+	void DancePlayback::Update(float a_delta,
+		const std::vector<DanceClockTarget>& a_targets, bool a_reassert)
 	{
 		if (!active) return;
 		elapsed += a_delta;
 		retryTimer += a_delta;
 		if (elapsed < 1.0f || retryTimer < kRetryInterval) return;
 		retryTimer = 0.0f;
+		auto& clock = LDAAnimationClock::Get();
 		if (!sawClips) {
 			// Upstream: if no dance clips were generated ~1s after the kick,
 			// re-send ClearConditionStateData + IdleForceDefaultState so the
 			// replacement takes hold on a busy/interrupted graph.
-			if (LDAAnimationClock::Get().ClockedCount() > 0) {
+			if (clock.ClockedCount() > 0) {
 				sawClips = true;
 				spdlog::info("[VictoryEncore] OAR dance clips generated for token {}", token);
 				return;
@@ -117,6 +119,21 @@ namespace VE
 			for (auto& handle : performers) {
 				KickIdle(handle.get());
 			}
+			return;
+		}
+		// Priority guard: OAR submods have unique top priorities, but a higher
+		// behavior-graph state (combat/weapon idle, random idle from another
+		// mod, kill replay) can still evict the dance clip. Re-assert on the
+		// affected dancers only; the audio clock keeps the pose in sync.
+		if (!a_reassert || elapsed < 1.5f || a_targets.empty()) return;
+		const auto clocked = clock.ClockedCharacters();
+		for (const auto& target : a_targets) {
+			if (!target.character || clocked.contains(target.character)) continue;
+			auto* actor = target.actor.get();
+			if (!actor || actor->IsDead()) continue;
+			KickIdle(actor);
+			spdlog::info("[VictoryEncore] OAR dance priority re-assert on '{}' (token={})",
+				actor->GetName(), token);
 		}
 	}
 

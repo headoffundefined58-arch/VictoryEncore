@@ -72,6 +72,7 @@ namespace
 	struct SavedClip
 	{
 		std::uint64_t epoch{ 0 };
+		const void* character{ nullptr };
 		float playbackSpeed{ 0.0f };
 		float fraction{ 0.0f };
 		float localTime{ 0.0f };
@@ -97,6 +98,18 @@ namespace
 	std::mutex g_lock{};
 	Playback g_playback{};
 	std::unordered_map<RE::hkbClipGenerator*, SavedClip> g_clips{};
+	std::unordered_map<const void*, std::uint32_t> g_clipCounts{};
+
+	void ReleaseClip(const RE::hkbClipGenerator* a_clip, const SavedClip& a_saved) noexcept
+	{
+		if (a_saved.character) {
+			if (auto it = g_clipCounts.find(a_saved.character); it != g_clipCounts.end()) {
+				if (it->second <= 1) g_clipCounts.erase(it);
+				else --it->second;
+			}
+		}
+		(void)a_clip;
+	}
 
 	ClipUpdateFn g_originalUpdate{ nullptr };
 	ClipDeactivateFn g_originalDeactivate{ nullptr };
@@ -158,6 +171,7 @@ namespace
 			std::memcpy(&mode, static_cast<const std::byte*>(static_cast<const void*>(a_clip)) + kOffMode, 1);
 			SavedClip saved;
 			saved.epoch = p.epoch;
+			saved.character = a_context.character;
 			saved.playbackSpeed = ReadF32(a_clip, kOffPlaybackSpeed);
 			saved.fraction = ReadF32(a_clip, kOffUserControlledFraction);
 			saved.localTime = ReadF32(a_clip, kOffLocalTime);
@@ -166,11 +180,13 @@ namespace
 			saved.control = const_cast<void*>(control);
 			saved.controlLocalTime = control ? ReadF32(control, kCtrlOffLocalTime) : 0.0f;
 			it = g_clips.emplace(a_clip, saved).first;
+			if (a_context.character) ++g_clipCounts[a_context.character];
 			g_clocked.fetch_add(1, std::memory_order_acq_rel);
 			spdlog::info("[VictoryEncore] OAR dance clip clocked: submod={} duration={:.3f}s",
 				p.submod, duration);
 		} else if (it->second.epoch != p.epoch || it->second.control != control) {
 			RestoreClip(a_clip, it->second);
+			ReleaseClip(a_clip, it->second);
 			g_clips.erase(it);
 			return false;
 		}
@@ -202,6 +218,7 @@ namespace
 			std::scoped_lock lock(g_lock);
 			if (auto it = g_clips.find(a_clip); it != g_clips.end()) {
 				RestoreClip(a_clip, it->second);
+				ReleaseClip(a_clip, it->second);
 				g_clips.erase(it);
 			}
 		} catch (...) {}
@@ -357,6 +374,7 @@ namespace VE
 			}
 		}
 		g_clips.clear();
+		g_clipCounts.clear();
 		g_playback = Playback{};
 	}
 
@@ -368,6 +386,17 @@ namespace VE
 	std::uint32_t LDAAnimationClock::ClockedCount() const noexcept
 	{
 		return g_clocked.load(std::memory_order_acquire);
+	}
+
+	std::unordered_set<const void*> LDAAnimationClock::ClockedCharacters() const
+	{
+		std::scoped_lock lock(g_lock);
+		std::unordered_set<const void*> out;
+		out.reserve(g_clipCounts.size());
+		for (const auto& [character, count] : g_clipCounts) {
+			if (count > 0) out.insert(character);
+		}
+		return out;
 	}
 
 	OAR_API::Animations::IAnimationsInterface* LDAAnimationClock::OARApi()
