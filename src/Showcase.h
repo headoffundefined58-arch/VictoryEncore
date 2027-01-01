@@ -5,6 +5,7 @@
 #include "LDACamera.h"
 #include "Settings.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -64,19 +65,51 @@ namespace VE
 		void SetFormationAt(int a_index, const DancerOffset& a_offset);
 		[[nodiscard]] std::string DancerName(int a_index) const;
 
-		// LDA-R performer-slot model: ANY character (the player included)
-		// can occupy a slot; "place" moves the slot occupant to the spot
-		// where the player stands, with the player's heading.
-		struct SlotCandidate
+		// LDA-R performer-slot model (PerformanceActors.h / ActorManager.h).
+		// MaxPerformers = 5. Any character (the player included) can occupy a
+		// slot; a slot's placement is an absolute cell/world + position +
+		// angle captured from the player's feet, and one slot is the camera
+		// anchor (CameraAnchorSelection).
+		static constexpr int kActorSlots = 5;
+		enum class ActorAction : int
 		{
-			RE::ActorHandle handle{};
-			std::string     name{};
-			bool            isPlayer{ false };
+			None = 0,
+			Place,
+			Remove,
+			Camera,
+			Player,
+		};
+		struct ActorPlacement
+		{
+			RE::FormID   cell{ 0 };
+			RE::FormID   world{ 0 };
+			RE::NiPoint3 position{};
+			RE::NiPoint3 angle{};
+			bool         valid{ false };
+		};
+		struct ActorSnapshot
+		{
+			std::array<std::string, kActorSlots> names{};
+			std::array<bool, kActorSlots>        assigned{};
+			std::array<bool, kActorSlots>        placed{};
+			int                                  cameraAnchor{ 0 };
+			bool                                 hasPlayer{ false };
+			int                                  count{ 0 };
 		};
 		void AssignSlot(int a_index, RE::Actor* a_actor);
 		void ClearSlot(int a_index);
 		[[nodiscard]] RE::Actor* SlotActor(int a_index) const;
 		[[nodiscard]] std::vector<SlotCandidate> SlotCandidates() const;
+		[[nodiscard]] ActorSnapshot ActorManagementSnapshot() const;
+		[[nodiscard]] int CameraAnchorSlot() const noexcept { return cameraAnchorSlot; }
+		// Menu clicks run inside the input-dispatch chain; actor placement and
+		// cancellation touch game objects, so queue them for OnFrame.
+		void RequestActorAction(ActorAction a_action, int a_slot)
+		{
+			pendingActorAction.store(
+				static_cast<int>(a_action) * 16 + (std::clamp)(a_slot, 0, kActorSlots - 1),
+				std::memory_order_release);
+		}
 
 	private:
 		enum class Phase
@@ -146,17 +179,13 @@ namespace VE
 		// LDA-R slots: persistent manual assignments of any character
 		// (player included) to performer slot i. Survive showcases; a valid
 		// slot occupant is preferred when the next show casts its dancers.
-		std::array<RE::ActorHandle, Settings::kMaxDancerSlots> slotActors{};
-		// LDA-R Capture(p): the absolute spot the player stood on when the
-		// slot was placed (position + heading). Slot 0 doubles as the stage
-		// anchor; later showcases restore these exact spots.
-		struct SlotPlacement
-		{
-			RE::NiPoint3 pos{};
-			float        yawDeg{ 0.0f };
-			bool         valid{ false };
-		};
-		std::array<SlotPlacement, Settings::kMaxDancerSlots> slotPlacements{};
+		std::array<RE::ActorHandle, kActorSlots> slotActors{};
+		// LDA-R Capture(player): cell/world + absolute position + angle of
+		// the spot the player stood on when the slot was placed. Slot 0
+		// doubles as the stage anchor; later showcases restore these exact
+		// coordinates (Move / SetPosition + SetAngle).
+		std::array<ActorPlacement, kActorSlots> slotPlacements{};
+		int cameraAnchorSlot{ 0 };
 
 		std::unordered_set<std::string>      knownKillmoves{};
 		std::vector<CapturedAction>          plan{};
@@ -169,6 +198,7 @@ namespace VE
 		std::atomic<bool>                    pendingDismiss{ false };
 		std::atomic<int>                     pendingFormationSlot{ -1 };
 		std::atomic<int>                     pendingPlaceDancer{ -1 };
+		std::atomic<int>                     pendingActorAction{ 0 };
 		int                                  lastDanceToken{ 0 };
 		DanceMode                            danceMode{ DanceMode::kNone };
 		std::vector<LDASong>                 songView{};
@@ -225,6 +255,7 @@ namespace VE
 		void StartFadeOut();
 		void Abort();
 		RE::Actor* DanceCameraTarget();
+		void FixCameraAnchor();
 		void PlaceDancer(int a_index);
 		void HandleSceneHotkeys(float a_delta);
 		void ApplyVolumeDelta(int a_step);

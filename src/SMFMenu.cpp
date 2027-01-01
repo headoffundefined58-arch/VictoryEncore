@@ -56,6 +56,8 @@ namespace VE
 				bool (*sliderInt)(const char*, int*, int, int, const char*, int) = nullptr;         // igSliderInt
 				void (*separatorText)(const char*) = nullptr;                       // igSeparatorText
 				void (*separator)() = nullptr;                                      // igSeparator
+				void (*sameLine)(float, float) = nullptr;                           // igSameLine
+				float (*windowWidth)() = nullptr;                                   // igGetWindowWidth
 				void (*addSectionItem)(const char*, RenderFn) = nullptr;            // AddSectionItem
 				bool (*begin)(const char*, bool*, int) = nullptr;                   // igBegin
 				void (*end)() = nullptr;                                            // igEnd
@@ -108,6 +110,8 @@ namespace VE
 				a_api.sliderInt       = Resolve<decltype(Api::sliderInt)>("igSliderInt");
 				a_api.separatorText   = Resolve<decltype(Api::separatorText)>("igSeparatorText");
 				a_api.separator       = Resolve<decltype(Api::separator)>("igSeparator");
+				a_api.sameLine        = Resolve<decltype(Api::sameLine)>("igSameLine");
+				a_api.windowWidth     = Resolve<decltype(Api::windowWidth)>("igGetWindowWidth");
 				a_api.addSectionItem  = Resolve<decltype(Api::addSectionItem)>("AddSectionItem");
 				a_api.begin           = Resolve<decltype(Api::begin)>("igBegin");
 				a_api.end             = Resolve<decltype(Api::end)>("igEnd");
@@ -266,65 +270,118 @@ namespace VE
 					g_api.endCombo();
 				}
 
-				g_api.separatorText(T(Str::Position));
-				g_dancerIndex = (std::clamp)(g_dancerIndex, 0, cfg.maxDancers - 1);
-				const std::string dancerLabel = std::string(T(Str::Dancer)) + " " +
-					std::to_string(g_dancerIndex + 1) + " : " +
-					Showcase::Get().DancerName(g_dancerIndex);
-				if (g_api.beginCombo("##ve_dancer", dancerLabel.c_str(), 0)) {
-					for (int i = 0; i < cfg.maxDancers; ++i) {
-						const std::string label = std::string(T(Str::Dancer)) + " " +
-							std::to_string(i + 1) + " : " + Showcase::Get().DancerName(i) +
-							"##ve_dancer_" + std::to_string(i);
-						if (g_api.selectable(label.c_str(), g_dancerIndex == i,
-								0, Vec2{ 0.0f, 0.0f })) {
-							g_dancerIndex = i;
+				// Performer casting / absolute placement / camera anchor now
+				// live in the dedicated "LDA:R - Actor management" section.
+			}
+
+			// Exact replica of LDA-R ActorManager.h Render():
+			//   表演者 N / 5
+			//   i. <name>  [设置位置] 相机锚点 [取消分配] [替换 NPC]
+			//      <status>
+			//   ... [返回演出设置]
+			// Render callbacks only read a published snapshot and send
+			// deferred requests; all live game-object work happens on the
+			// engine update thread in Showcase::OnFrame.
+			void __stdcall RenderActorManager()
+			{
+				try {
+					if (!g_api.Ready()) return;
+					const auto snap = Showcase::Get().ActorManagementSnapshot();
+					char summary[64];
+					std::snprintf(summary, sizeof(summary), "%s %d / %d",
+						T(Str::Performers), snap.count, Showcase::kActorSlots);
+					g_api.textUnformatted(summary, nullptr);
+					if (g_api.separator) g_api.separator();
+
+					const bool horizontal = g_api.sameLine && g_api.windowWidth &&
+						g_api.windowWidth() >= 850.0f;
+					const float w = horizontal ? g_api.windowWidth() : 0.0f;
+					const auto candidates = Showcase::Get().SlotCandidates();
+
+					for (int i = 0; i < Showcase::kActorSlots; ++i) {
+						char title[128];
+						std::snprintf(title, sizeof(title), "%d. %s", i + 1, snap.names[i].c_str());
+						g_api.textUnformatted(title, nullptr);
+						const char* status = snap.assigned[i]
+							? (snap.placed[i] ? T(Str::PlacedOnStage) : T(Str::CurrentPositionAtStart))
+							: T(Str::Empty);
+						g_api.textUnformatted(status, nullptr);
+
+						if (snap.assigned[i]) {
+							if (horizontal && g_api.sameLine) g_api.sameLine(w * 0.38f, 0.0f);
+							const std::string placeLabel = std::string(
+								snap.placed[i] ? T(Str::ChangePosition) : T(Str::SetPosition)) +
+								"##ve_act_place_" + std::to_string(i);
+							if (g_api.button(placeLabel.c_str(), Vec2{ horizontal ? w * 0.12f : -1.0f, 0.0f })) {
+								Showcase::Get().RequestActorAction(Showcase::ActorAction::Place, i);
+							}
+
+							if (horizontal && g_api.sameLine) g_api.sameLine(w * 0.51f, 0.0f);
+							if (snap.cameraAnchor == i) {
+								g_api.textUnformatted(T(Str::CameraAnchor), nullptr);
+							} else {
+								const std::string anchorLabel = std::string(T(Str::CameraAnchor)) +
+									"##ve_act_cam_" + std::to_string(i);
+								if (g_api.button(anchorLabel.c_str(), Vec2{ horizontal ? w * 0.19f : -1.0f, 0.0f })) {
+									Showcase::Get().RequestActorAction(Showcase::ActorAction::Camera, i);
+								}
+							}
+
+							if (horizontal && g_api.sameLine) g_api.sameLine(w * 0.71f, 0.0f);
+							const std::string removeLabel = std::string(T(Str::Unassign)) +
+								"##ve_act_rm_" + std::to_string(i);
+							if (g_api.button(removeLabel.c_str(), Vec2{ horizontal ? w * 0.10f : -1.0f, 0.0f })) {
+								Showcase::Get().RequestActorAction(Showcase::ActorAction::Remove, i);
+							}
+
+							if (horizontal && g_api.sameLine) g_api.sameLine(w * 0.82f, 0.0f);
+							// Replace NPC: crosshair target first, then nearby NPCs.
+							const std::string replaceLabel = std::string(T(Str::ReplaceNPC)) +
+								"##ve_act_rep_" + std::to_string(i);
+							if (!candidates.empty() && g_api.beginCombo(replaceLabel.c_str(),
+								T(Str::ReplaceNPC), 0)) {
+								for (const auto& c : candidates) {
+									const std::string label = c.name + "##ve_rep_" +
+										std::to_string(i) + "_" + std::to_string(
+											c.handle.get() ? c.handle.get()->GetFormID() : 0);
+									if (g_api.selectable(label.c_str(), false, 0, Vec2{ 0.0f, 0.0f })) {
+										Showcase::Get().AssignSlot(i, c.handle.get().get());
+									}
+								}
+								g_api.endCombo();
+							}
+						} else {
+							// Assign NPC: crosshair target first, then nearby NPCs.
+							const std::string assignLabel = std::string(T(Str::AssignNPC)) +
+								"##ve_act_asg_" + std::to_string(i);
+							if (!candidates.empty() && g_api.beginCombo(assignLabel.c_str(),
+								T(Str::AssignNPC), 0)) {
+								for (const auto& c : candidates) {
+									const std::string label = c.name + "##ve_asg_" +
+										std::to_string(i) + "_" + std::to_string(
+											c.handle.get() ? c.handle.get()->GetFormID() : 0);
+									if (g_api.selectable(label.c_str(), false, 0, Vec2{ 0.0f, 0.0f })) {
+										Showcase::Get().AssignSlot(i, c.handle.get().get());
+									}
+								}
+								g_api.endCombo();
+							}
+							if (!snap.hasPlayer) {
+								if (horizontal && g_api.sameLine) g_api.sameLine(0.0f, -1.0f);
+								const std::string playerLabel = std::string(T(Str::AssignPlayer)) +
+									"##ve_act_plr_" + std::to_string(i);
+								if (g_api.button(playerLabel.c_str(), Vec2{ -1.0f, 0.0f })) {
+									Showcase::Get().RequestActorAction(Showcase::ActorAction::Player, i);
+								}
+							}
 						}
+						if (g_api.separator) g_api.separator();
 					}
-					g_api.endCombo();
-				}
-
-				// LDA-R casting: assign ANY character (player or nearby NPC)
-				// to the selected slot. Storing a handle is main-thread-safe;
-				// no deferral needed.
-				const auto candidates = Showcase::Get().SlotCandidates();
-				const std::string assignLabel = std::string(T(Str::AssignCharacter)) + "##ve_assign";
-				if (!candidates.empty() && g_api.beginCombo(assignLabel.c_str(),
-					Showcase::Get().DancerName(g_dancerIndex).c_str(), 0)) {
-					for (const auto& cand : candidates) {
-						const std::string label =
-							(cand.isPlayer ? "[P] " : "") + cand.name +
-							"##ve_cand_" + std::to_string(
-								cand.handle.get() ? cand.handle.get()->GetFormID() : 0);
-						if (g_api.selectable(label.c_str(), false, 0, Vec2{ 0.0f, 0.0f })) {
-							Showcase::Get().AssignSlot(g_dancerIndex, cand.handle.get().get());
-						}
+					if (g_api.button(T(Str::BackToSetup), Vec2{ -1.0f, 30.0f })) {
+						// The SMF section tabs already navigate back to the
+						// main settings page; keep this button as LDA-R parity.
 					}
-					g_api.endCombo();
-				}
-
-				// LDA-R actor management: place the selected dancer in front of
-				// the player (player position + heading * 150 units), facing the
-				// lead. On-stage dancers move immediately; the offset is also
-				// stored in the formation for every later showcase. Works per
-				// follower too — pick dancer 2..n in the list above.
-				const std::string placeLabel = std::string(T(Str::PlacePosition)) + "##ve_place";
-				if (g_api.button(placeLabel.c_str(), Vec2{ -1.0f, 0.0f })) {
-					Showcase::Get().RequestPlaceDancer(g_dancerIndex);
-				}
-
-				DancerOffset off = Showcase::Get().FormationAt(g_dancerIndex);
-				if (g_api.sliderFloat(T(Str::OffsetY), &off.y, -600.0f, 600.0f, "%.0f", 0)) {
-					Showcase::Get().SetFormationAt(g_dancerIndex, off);
-					MarkDirty();
-				}
-				if (g_api.sliderFloat(T(Str::OffsetX), &off.x, -600.0f, 600.0f, "%.0f", 0)) {
-					Showcase::Get().SetFormationAt(g_dancerIndex, off);
-					MarkDirty();
-				}
-				if (g_api.sliderFloat(T(Str::Angle), &off.angle, -180.0f, 180.0f, "%.0f", 0)) {
-					Showcase::Get().SetFormationAt(g_dancerIndex, off);
-					MarkDirty();
+				} catch (...) {
 				}
 			}
 
@@ -452,6 +509,10 @@ namespace VE
 			sectionPath = std::string(I18n::T(I18n::Str::MenuTitle)) + "/" +
 				I18n::T(I18n::Str::StageSettings);
 			g_api.addSectionItem(sectionPath.c_str(), &RenderPage);
+			static std::string actorSectionPath;
+			actorSectionPath = std::string(I18n::T(I18n::Str::MenuTitle)) + "/" +
+				I18n::T(I18n::Str::ActorManagementTitle);
+			g_api.addSectionItem(actorSectionPath.c_str(), &RenderActorManager);
 			if (g_api.registerHud && g_api.getForegroundDrawList &&
 				g_api.drawListAddText && g_api.calcTextSize) {
 				g_hudId = g_api.registerHud(&RenderVolumeToast);

@@ -398,25 +398,13 @@ namespace VE
 		EnsureOwned(center);
 		UpdateManual(a_delta);
 
-		// Live follow: the anchor tracks the dancer every frame (root motion
-		// in the choreography moves/turns the actor), exponentially smoothed
-		// so the camera glides instead of teleporting. Yaw wraps at ±180°.
-		const RE::NiPoint3 livePos = center->GetPosition();
-		const float liveYaw = center->GetAngle().z;
-		if (!smoothInit) {
-			smoothPos = livePos;
-			smoothYaw = liveYaw;
-			smoothInit = true;
-		} else {
-			const float k = 1.0f - std::exp(-a_delta * 8.0f);
-			smoothPos = smoothPos + (livePos - smoothPos) * k;
-			float dyaw = liveYaw - smoothYaw;
-			while (dyaw > kPi) dyaw -= 2.0f * kPi;
-			while (dyaw < -kPi) dyaw += 2.0f * kPi;
-			smoothYaw += dyaw * k;
-		}
-		anchorPos = smoothPos;
-		anchorYaw = smoothYaw;
+		// LDA-R stage anchor: stage = CameraActor()->GetPosition(),
+		// stageRotation = Yaw(-CameraActor()->GetAngleZ()). No exponential
+		// smoothing — the authored camera is anchored 1:1 to the designated
+		// camera-anchor actor's absolute position/heading, so the subject
+		// never drifts out of frame.
+		anchorPos = center->GetPosition();
+		anchorYaw = center->GetAngle().z;
 
 		RE::NiPoint3 worldPos{};
 		RE::NiPoint3 forward{ 1.0f, 0.0f, 0.0f };

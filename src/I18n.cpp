@@ -66,6 +66,19 @@ namespace
 		"Trigger Random Dance On Victory",
 		"Use Custom Music",
 		"Custom Music Track",
+		"LDA:R - Actor management##LdaActorManager",
+		"Performers",
+		"Empty",
+		"Current position at start",
+		"Placed on stage",
+		"Set position",
+		"Change position",
+		"Camera anchor",
+		"Unassign",
+		"Replace NPC",
+		"Assign NPC",
+		"Assign player",
+		"Back to performance setup",
 	};
 
 	std::vector<std::string> g_languages{};

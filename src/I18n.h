@@ -51,6 +51,19 @@ namespace VE
 			RandomDanceVictory,
 			UseCustomMusic,
 			CustomMusicTrack,
+			ActorManagementTitle,
+			Performers,
+			Empty,
+			CurrentPositionAtStart,
+			PlacedOnStage,
+			SetPosition,
+			ChangePosition,
+			CameraAnchor,
+			Unassign,
+			ReplaceNPC,
+			AssignNPC,
+			AssignPlayer,
+			BackToSetup,
 			Count
 		};
 

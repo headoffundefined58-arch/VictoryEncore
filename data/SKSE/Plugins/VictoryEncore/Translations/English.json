@@ -40,5 +40,18 @@
   "Select Dance": "Select Dance",
   "Dance List": "Dance List",
   "Set Position (player front)": "Set Position (player spot)",
-  "Assign Character": "Assign Character"
+  "Assign Character": "Assign Character",
+  "LDA:R - Actor management##LdaActorManager": "LDA:R - Actor management",
+  "Performers": "Performers",
+  "Empty": "Empty",
+  "Current position at start": "Current position at start",
+  "Placed on stage": "Placed on stage",
+  "Set position": "Set position",
+  "Change position": "Change position",
+  "Camera anchor": "Camera anchor",
+  "Unassign": "Unassign",
+  "Replace NPC": "Replace NPC",
+  "Assign NPC": "Assign NPC",
+  "Assign player": "Assign player",
+  "Back to performance setup": "Back to performance setup"
 }
