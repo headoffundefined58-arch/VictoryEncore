@@ -147,8 +147,11 @@ namespace
 		if (!g_active.load(std::memory_order_acquire) || !oar || !a_clip) return false;
 		const auto p = Snapshot();
 		if (p.epoch == 0 || p.epoch != g_epoch.load(std::memory_order_acquire)) return false;
-		if (!p.characters.contains(a_context.character)) return false;
-
+		// The OAR submod name (DS_<token>) is unique to the active dance and
+		// only evaluates true while DanceTrigger holds our token, so matching
+		// the submod is sufficient to identify our dance clips. The previous
+		// character-instance whitelist silently dropped dancers whose graph
+		// instance pointer differed from the one cached at show start.
 		const auto info = oar->GetCurrentReplacementAnimationInfo(a_clip);
 		if (!IsDanceMod(info.modName.c_str()) ||
 			std::string_view(info.subModName.c_str()) != std::string_view(p.submod)) return false;

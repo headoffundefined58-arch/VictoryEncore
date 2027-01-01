@@ -73,6 +73,8 @@ namespace VE
 		elapsed = 0.0f;
 		retryTimer = 0.0f;
 		retriesLeft = kMaxRetries;
+		everClocked.clear();
+		lastReassert.clear();
 		for (const auto& handle : a_performers) {
 			if (handle.get()) {
 				performers.push_back(handle);
@@ -123,14 +125,27 @@ namespace VE
 		}
 		// Priority guard: OAR submods have unique top priorities, but a higher
 		// behavior-graph state (combat/weapon idle, random idle from another
-		// mod, kill replay) can still evict the dance clip. Re-assert on the
-		// affected dancers only; the audio clock keeps the pose in sync.
+		// mod, kill replay) can still evict the dance clip. Re-assert only on
+		// dancers that already had a live clocked dance clip and lost it (with
+		// a cooldown); dancers that never clocked are handled by the initial
+		// kick and bounded retries above — sending IdleForceDefaultState to
+		// them every second would reset their graph before OAR can start the
+		// dance, leaving them stuck in the standing idle.
 		if (!a_reassert || elapsed < 1.5f || a_targets.empty()) return;
+		constexpr float kReassertCooldown = 2.0f;
 		const auto clocked = clock.ClockedCharacters();
 		for (const auto& target : a_targets) {
-			if (!target.character || clocked.contains(target.character)) continue;
+			if (!target.character) continue;
+			if (clocked.contains(target.character)) {
+				everClocked.insert(target.character);
+				continue;
+			}
+			if (!everClocked.contains(target.character)) continue;
 			auto* actor = target.actor.get();
 			if (!actor || actor->IsDead()) continue;
+			const auto it = lastReassert.find(target.character);
+			if (it != lastReassert.end() && elapsed - it->second < kReassertCooldown) continue;
+			lastReassert[target.character] = elapsed;
 			KickIdle(actor);
 			spdlog::info("[VictoryEncore] OAR dance priority re-assert on '{}' (token={})",
 				actor->GetName(), token);
@@ -157,6 +172,8 @@ namespace VE
 		retryTimer = 0.0f;
 		retriesLeft = 0;
 		performers.clear();
+		everClocked.clear();
+		lastReassert.clear();
 	}
 
 	namespace DanceTrigger

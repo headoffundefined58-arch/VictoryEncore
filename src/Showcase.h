@@ -224,14 +224,13 @@ namespace VE
 		const LDASong*                       currentSong{ nullptr };
 		const GoroshiSong*                   currentGoroshi{ nullptr };
 		FacialTrack                          currentFacialTrack{};
+		CameraTrack                          currentCameraTrack{};
 		std::uint64_t                        danceEpoch{ 0 };
 		std::vector<DanceClockTarget>        danceClockTargets{};
 
 		RE::BGSKeyword*                      humanoidKeyword{ nullptr };
 
 		bool                                 controlsLocked{ false };
-		bool                                 idleCameraSaved{ false };
-		bool                                 savedAllowAutoVanity{ true };
 		bool                                 spaceWasDown{ false };
 		bool                                 volPlusWasDown{ false };
 		bool                                 volMinusWasDown{ false };
@@ -269,9 +268,6 @@ namespace VE
 		void ClearDance();
 		void LockControls();
 		void UnlockControls();
-		// Lets the vanilla idle camera (and Cinemacam's "Start When Idle"
-		// cinematic mode) treat the dancing player as idle.
-		void MarkIdleCamera();
 		void TriggerGoroshiDance();
 		void BuildSongView();
 		[[nodiscard]] DanceMode ActiveSongMode() const noexcept;

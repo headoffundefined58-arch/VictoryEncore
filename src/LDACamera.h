@@ -1,52 +1,70 @@
 #pragma once
 
+#include "LDACatalog.h"
+
 namespace VE
 {
-	// Showcase free camera with automatic hand-back to the vanilla idle /
-	// Cinemacam cinematic camera.
+	// Showcase camera controller (owns PlayerCamera's FreeCameraState through
+	// vtable slots 4/5, the same technique LDA:R uses).
 	//
-	// The performance starts in free-camera mode: mouse moves the view,
-	// WASD moves the camera position (W/S up/down, A/D strafe). After 5
-	// seconds without camera input, ownership is released and the dancer is
-	// marked as vanilla idle so Cinemacam's "Start When Idle" cinematic mode
-	// (or the vanilla idle camera) takes over the shot. Any new camera input
-	// re-enters free camera from the current pose without a jump.
+	// Modes:
+	//   * Preset camera (default while a show runs): follows the song's
+	//     authored camera track (camera.samples.json) around the lead dancer
+	//     at the stage centre. Songs without a track use a built-in orbit
+	//     around the dancer so the dancer is always in frame.
+	//   * Free camera: any camera input (mouse look / WASD) hands the shot to
+	//     the player from the current preset pose (no jump). After 5 s with
+	//     no camera input the preset showcase camera takes the shot back.
+	//
+	// Cinemacam interop: while the showcase camera is active we borrow the
+	// camera from Cinemacam (Cinemacam_RequestCamera) so it fully leaves the
+	// camera to us, and release it (Cinemacam_ReleaseCamera) when the show
+	// ends and the engine camera has been restored.
 	class LDACameraController
 	{
 	public:
 		static LDACameraController& Get();
 
-		void  StartFreeCamera();
-		// Returns true while free camera still owns the shot; false once the
-		// 5 s idle hand-back has happened.
-		bool  Update(float a_delta);
-		void  Stop();
+		// Starts the showcase camera around a_subject. a_track may be null or
+		// invalid (orbit fallback).
+		void Start(RE::Actor* a_subject, const CameraTrack* a_track);
+		// Per-frame update. a_musicTime is the showcase master clock (seconds).
+		void Update(float a_delta, float a_musicTime);
+		void Stop();
 
 		[[nodiscard]] bool IsActive() const noexcept { return active; }
 		[[nodiscard]] bool IsFree() const noexcept { return active && freeActive; }
+		[[nodiscard]] bool HasPresetTrack() const noexcept { return presetTrack.Valid(); }
 
 		// --- Camera ownership (FreeCameraState vtable slots 4/5) ---
 		bool BeginOwnership();
 		void EndOwnership();
 
-		// Publishes the pose consumed by the FreeCameraState Get* hooks.
-		void ApplyPose(const RE::NiPoint3& a_worldPos,
-			const RE::NiPoint3& a_forward, float a_fov);
+		// Publishes a pose consumed by the GetRotation/GetTranslation hooks.
+		// a_lookDir is the desired camera orientation in Look convention
+		// (local +Y forward, +Z up) in world space.
+		void ApplyPose(const RE::NiPoint3& a_worldPos, const RE::NiQuaternion& a_lookDir, float a_fov);
 
 	private:
 		LDACameraController() = default;
 		LDACameraController(const LDACameraController&) = delete;
 		LDACameraController& operator=(const LDACameraController&) = delete;
 
-		RE::NiPoint3  freePos{};
-		float         yaw{ 0.0f };
-		float         pitch{ 0.0f };
-		float         fov{ 70.0f };
-		float         idleTimer{ 0.0f };
-		bool          freeActive{ false };
-		bool          active{ false };
+		RE::NiPointer<RE::Actor> subject{};
+		CameraTrack              presetTrack{};
+		bool                     active{ false };
+		bool                     freeActive{ false };
 
-		void Restore();
-		void CaptureCurrentPose();
+		// free camera state
+		RE::NiPoint3 freePos{};
+		float        yaw{ 0.0f };
+		float        pitch{ 0.0f };
+		float        fov{ 60.0f };
+		float        idleTimer{ 0.0f };
+
+		bool ComputeShowcasePose(float a_time, RE::NiPoint3& a_pos,
+			RE::NiQuaternion& a_lookDir, float& a_fov) const;
+		void PublishFree();
+		void EnterFreeFromPreset(const RE::NiQuaternion& a_lookDir, const RE::NiPoint3& a_pos, float a_fov);
 	};
 }

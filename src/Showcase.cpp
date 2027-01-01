@@ -868,6 +868,7 @@ namespace VE
 		const LDASong* song = nullptr;
 		currentGoroshi = nullptr;
 		currentFacialTrack = FacialTrack{};
+		currentCameraTrack = CameraTrack{};
 		if (songView.empty()) {
 			spdlog::error("[VictoryEncore] neither LDA (Dance Studio) nor classic Lets Dance Again "
 			              "is installed; skipping showcase");
@@ -894,7 +895,10 @@ namespace VE
 			if (!currentGoroshi) return;
 		} else {
 			const auto* lda = LDACatalog::Get().ByToken(song->token);
-			if (lda) currentFacialTrack = LDACatalog::Get().LoadFacial(*lda);
+			if (lda) {
+				currentFacialTrack = LDACatalog::Get().LoadFacial(*lda);
+				currentCameraTrack = LDACatalog::Get().LoadCamera(*lda);
+			}
 		}
 		// Custom music replaces the dance package's music.wav (LDA:R route only;
 		// the classic FNIS route has no clip/audio clock binding).
@@ -999,8 +1003,8 @@ namespace VE
 		// Only the main song starts the OAR dance idle. The intro window is
 		// reserved exclusively for the captured enemy-kill replays.
 		if (phase == Phase::kDance) {
-			BeginDanceStage();
 			ApplyStageOptions();
+			BeginDanceStage();
 		}
 		// Now-playing HUD: dance song title, or "Default Music" when
 		// VictoryEncore's custom/default music replaces the dance track.
@@ -1008,12 +1012,12 @@ namespace VE
 
 		spdlog::info("[VictoryEncore] SHOWCASE START: winners={} lead='{}' npcMode={} kills={} "
 		             "song='{}' token={} mode={} phase={} intro=[0.00,{:.2f})s duration={:.2f}s "
-		             "segments={} dancers={} facial={} customMusic={}",
+		             "segments={} dancers={} facial={} cameraTrack={} customMusic={}",
 			a_winners.size(), lead->GetName(), npcMode, killCount, song->title, song->token,
 			classic ? "FNIS" : "LDA:R",
 			phase == Phase::kIntro ? "INTRO" : "DANCE",
 			introEnd, songDuration, plan.size(), stagePerformers.size(),
-			currentFacialTrack.Valid(), customMusic);
+			currentFacialTrack.Valid(), currentCameraTrack.Valid(), customMusic);
 	}
 
 	void Showcase::StartNPCShowcase(RE::Actor* a_killer)
@@ -1066,13 +1070,14 @@ namespace VE
 
 		// Fix C position: center actor stays at this absolute point.
 		cCenter = centerActor->GetPosition();
-		cYaw = centerActor->GetAngleZ();
+		cYaw = centerActor->GetAngleZ(); // radians (CommonLib stores angles in radians)
 		centerActor->SetPosition(cCenter, true);
 		centerActor->SetRotationZ(cYaw);
 
 		// Build staggered approach queue in add order.
 		approachQueue.clear();
 		constexpr float kPi = 3.14159265358979323846f;
+		const float cYawDeg = cYaw * 180.0f / kPi;
 		constexpr float kInnerRadius = 150.0f;
 		constexpr float kRingStep = 95.0f;
 		constexpr int   kRingCapacity = 6;
@@ -1085,7 +1090,7 @@ namespace VE
 			const int ring = static_cast<int>(order / kRingCapacity);
 			const int slotInRing = static_cast<int>(order % kRingCapacity);
 			const float radius = kInnerRadius + static_cast<float>(ring) * kRingStep;
-			const float angleDeg = cYaw + 30.0f + static_cast<float>(ring) * 30.0f +
+			const float angleDeg = cYawDeg + 30.0f + static_cast<float>(ring) * 30.0f +
 				static_cast<float>(slotInRing) * (360.0f / static_cast<float>(kRingCapacity));
 			const float rad = angleDeg * kPi / 180.0f;
 			ApproachState st;
@@ -1184,9 +1189,19 @@ namespace VE
 	{
 		const auto& cfg = Settings::Get();
 		if (stageBackup.empty()) CaptureStageBackup();
+		auto* player = RE::PlayerCharacter::GetSingleton();
 		for (const auto& handle : stagePerformers) {
 			auto* actor = handle.get();
 			if (!actor) continue;
+			// NPC dancers: drop the lingering combat state and any running
+			// scene BEFORE the AI switch and the dance kick, otherwise their
+			// behavior graph stays in the combat idle and OAR never replaces
+			// the standing idle with the dance (the dancer would look idle).
+			if (actor != player) {
+				if (actor->GetCurrentScene()) actor->SetCurrentScene(nullptr);
+				if (actor->IsInCombat()) actor->StopCombat();
+				actor->StopMoving(1.0f);
+			}
 			if (cfg.useTCL) {
 				// TCL in Skyrim = no collision + no character controller
 				// simulation/gravity; prevents feet clipping through ground.
@@ -1284,8 +1299,14 @@ namespace VE
 		if (!gate.Install()) return;
 		gate.SetOwned(true);
 		controlsLocked = true;
-		LDACameraController::Get().StartFreeCamera();
-		spdlog::info("[VictoryEncore] player input gated for showcase (free camera, 5s idle hand-back)");
+		// Showcase camera: the song's authored camera track around the lead
+		// dancer (orbit fallback); camera input enters free camera, 5 s idle
+		// hands the shot back to the preset camera.
+		RE::Actor* centerActor = stagePerformers.empty() ? nullptr : stagePerformers.front().get();
+		if (!centerActor) centerActor = RE::PlayerCharacter::GetSingleton();
+		LDACameraController::Get().Start(centerActor, &currentCameraTrack);
+		spdlog::info("[VictoryEncore] player input gated for showcase (preset camera={}, free camera on input)",
+			currentCameraTrack.Valid());
 	}
 
 	void Showcase::UnlockControls()
@@ -1416,32 +1437,6 @@ namespace VE
 	{
 		LDACameraController::Get().Stop();
 		HUDGate::Get().Restore();
-		if (idleCameraSaved) {
-			if (auto* cam = RE::PlayerCamera::GetSingleton()) {
-				cam->allowAutoVanityMode = savedAllowAutoVanity;
-			}
-			idleCameraSaved = false;
-		}
-	}
-
-	void Showcase::MarkIdleCamera()
-	{
-		// While the free camera owns the shot, do not force the idle timer:
-		// after 5 s without camera input the free camera hands back and this
-		// mark lets vanilla idle / Cinemacam cinematic mode take over.
-		if (LDACameraController::Get().IsFree()) return;
-		auto* cam = RE::PlayerCamera::GetSingleton();
-		if (!cam) return;
-		if (!idleCameraSaved) {
-			idleCameraSaved = true;
-			savedAllowAutoVanity = cam->allowAutoVanityMode;
-		}
-		// Dancing counts as standing idle: SessionInputGate zeroes all player
-		// movement/look vectors, so keep PlayerCamera's idle timer satisfied
-		// and let vanilla auto-vanity / Cinemacam cinematic mode take over.
-		// We never call SetState, ForceThirdPerson or touch cameraTarget.
-		cam->allowAutoVanityMode = true;
-		cam->idleTimer = (std::max)(cam->idleTimer, 30.0f);
 	}
 
 	void Showcase::ApplyVolumeDelta(int a_step)
@@ -1513,8 +1508,9 @@ namespace VE
 		else musicTimer += a_delta;
 		lastMusicPos = pos;
 
-		LDACameraController::Get().Update(a_delta);
-		MarkIdleCamera();
+		// Showcase camera: preset track around the dancer; camera input takes
+		// over as free camera, 5 s without input returns to the preset camera.
+		LDACameraController::Get().Update(a_delta, musicTimer);
 
 		// Strictly inside [0, introEnd): fire every scheduled enemy-kill
 		// replay whose start time has been reached. Dance playback is NOT
@@ -1537,8 +1533,10 @@ namespace VE
 		plan.clear();
 		segmentTimes.clear();
 		planIndex = 0;
-		BeginDanceStage();
+		// Stage options (TCL, AI, weapon unequip, NPC combat/scene cleanup)
+		// first so the OAR dance idle can take hold on the dance kick.
 		ApplyStageOptions();
+		BeginDanceStage();
 	}
 
 	void Showcase::UpdateDance(float a_delta)
@@ -1559,8 +1557,7 @@ namespace VE
 			LDAAnimationClock::Get().SetSeconds(musicTimer);
 			DancePlayback::Get().Update(a_delta, danceClockTargets, true);
 		}
-		LDACameraController::Get().Update(a_delta);
-		MarkIdleCamera();
+		LDACameraController::Get().Update(a_delta, musicTimer);
 		if (ActiveSongMode() == DanceMode::kLdaR) {
 			for (const auto& handle : stagePerformers) {
 				if (auto* actor = handle.get(); actor && !actor->IsDead()) {
@@ -1612,12 +1609,14 @@ namespace VE
 		}
 		const LDASong* song = &*it;
 		currentFacialTrack = FacialTrack{};
+		currentCameraTrack = CameraTrack{};
 		if (song->classic) {
 			gs = GoroshiCatalog::Get().ByToken(a_token);
 			if (!gs || !GoroshiAudio::Get().Load(*gs)) return;
 		} else {
 			if (!LDAAudio::Get().Load(LDACatalog::Get().MusicPath(*song))) return;
 			currentFacialTrack = LDACatalog::Get().LoadFacial(*song);
+			currentCameraTrack = LDACatalog::Get().LoadCamera(*song);
 		}
 		previewMode = true;
 		previewToken = a_token;
@@ -1634,8 +1633,8 @@ namespace VE
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
 		CaptureStageBackup();
-		BeginDanceStage();
 		ApplyStageOptions();
+		BeginDanceStage();
 		const bool playing = song->classic
 			? GoroshiAudio::Get().Play(Settings::Get().VolumeRatio())
 			: LDAAudio::Get().Play(Settings::Get().VolumeRatio());
@@ -1648,9 +1647,9 @@ namespace VE
 		musicTimer = 0.0f;
 		lastMusicPos = 0.0f;
 		SMFMenu::SetNowPlaying(song->title.c_str());
-		spdlog::info("[VictoryEncore] SONG PREVIEW: '{}' token={} mode={} duration={:.2f}s",
+		spdlog::info("[VictoryEncore] SONG PREVIEW: '{}' token={} mode={} duration={:.2f}s cameraTrack={}",
 			song->title, song->token,
-			song->classic ? "FNIS" : "LDA:R", song->duration);
+			song->classic ? "FNIS" : "LDA:R", song->duration, currentCameraTrack.Valid());
 	}
 
 	void Showcase::StopPreview()
@@ -1865,6 +1864,12 @@ namespace VE
 			(playerInCombat && !activeHostiles.empty() && !victoryArmed);
 
 		if (partyInCombat) {
+			if (victoryArmed && clock - lastVictoryBlockLog >= 5.0f) {
+				lastVictoryBlockLog = clock;
+				spdlog::info("[VictoryEncore] victory holding: party still in combat "
+				             "(activeHostiles={} npcPartyInCombat={} kills={})",
+					activeHostiles.size(), npcPartyInCombat, killCount);
+			}
 			if (!victoryArmed) {
 				BeginEncounter(player);
 				victoryArmed = true;
@@ -1900,12 +1905,11 @@ namespace VE
 			const bool cleared = !engagedAlive && !activeHostileNear;
 			const bool won = killCount >= cfg.minKills ||
 				(clock - lastPartyKillTime) <= 2.0f;
-			if (!cleared && combatEndTimer >= cfg.victoryDelay &&
-				clock - lastVictoryBlockLog >= 3.0f) {
+			if (combatEndTimer >= cfg.victoryDelay && clock - lastVictoryBlockLog >= 3.0f) {
 				lastVictoryBlockLog = clock;
-				spdlog::debug("[VictoryEncore] victory pending: kills={} engagedAlive={} "
-					"activeHostile={} timer={:.1f}s", killCount, engagedAlive,
-					activeHostileNear, combatEndTimer);
+				spdlog::info("[VictoryEncore] victory pending: cleared={} won={} kills={} (min {}) "
+				             "engagedAlive={} activeHostile={} timer={:.1f}s", cleared, won, killCount,
+					cfg.minKills, engagedAlive, activeHostileNear, combatEndTimer);
 			}
 			if (cleared && won && combatEndTimer >= cfg.victoryDelay) {
 				victoryArmed = false;
