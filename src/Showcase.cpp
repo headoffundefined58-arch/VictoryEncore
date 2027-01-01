@@ -9,6 +9,7 @@
 #include "HUDGate.h"
 #include "I18n.h"
 #include "MainPump.h"
+#include "ParticipantGuard.h"
 #include "Platform.h"
 #include "ReplayPlanner.h"
 #include "SessionInputGate.h"
@@ -951,6 +952,9 @@ namespace VE
 		}
 		AddStagePerformers(performers);
 		CaptureStageBackup();
+		// All participants become invulnerable the moment the encore starts:
+		// no damage, death, knockback, grabs, paralysis or AI/scene swap.
+		ParticipantGuard::Get().Protect(stagePerformers);
 		// Stage options (unequip weapons, TCL, AI, HUD) are applied at the
 		// intro -> dance transition so the winner keeps their weapon drawn
 		// for the kill-replay animations during the intro.
@@ -1024,7 +1028,7 @@ namespace VE
 	{
 		const auto& cfg = Settings::Get();
 		if (!cfg.npcVictory || !a_killer || !IsHumanoid(a_killer)) return;
-		if (phase != Phase::kIdle) Abort();
+		if (phase != Phase::kIdle || previewMode) return;
 		StartShowcase(a_killer, true);
 	}
 
@@ -1131,6 +1135,7 @@ namespace VE
 
 	void Showcase::ClearStagePerformers()
 	{
+		ParticipantGuard::Get().Unprotect();
 		approachQueue.clear();
 		for (const auto& backup : stageBackup) {
 			if (auto* actor = backup.actor.get(); actor && !actor->IsDead()) {
@@ -1189,31 +1194,23 @@ namespace VE
 	{
 		const auto& cfg = Settings::Get();
 		if (stageBackup.empty()) CaptureStageBackup();
-		auto* player = RE::PlayerCharacter::GetSingleton();
 		for (const auto& handle : stagePerformers) {
 			auto* actor = handle.get();
 			if (!actor) continue;
-			// NPC dancers: drop the lingering combat state and any running
-			// scene BEFORE the AI switch and the dance kick, otherwise their
-			// behavior graph stays in the combat idle and OAR never replaces
-			// the standing idle with the dance (the dancer would look idle).
-			if (actor != player) {
-				if (actor->GetCurrentScene()) actor->SetCurrentScene(nullptr);
-				if (actor->IsInCombat()) actor->StopCombat();
-				actor->StopMoving(1.0f);
+			// Mandatory for the whole performance (restored on ClearStagePerformers):
+			// drop combat/scene/AI, freeze physics so nothing can stagger,
+			// knock back or push a dancer, and keep feet from clipping ground.
+			if (actor->GetCurrentScene()) actor->SetCurrentScene(nullptr);
+			if (actor->IsInCombat()) actor->StopCombat();
+			actor->StopMoving(1.0f);
+			actor->SetCollision(false);
+			if (auto* cc = actor->GetCharController()) {
+				cc->flags.set(RE::CHARACTER_FLAGS::kNoSim,
+					RE::CHARACTER_FLAGS::kNoCharacterCollisions,
+					RE::CHARACTER_FLAGS::kNotPushablePermanent);
+				cc->gravity = 0.0f;
 			}
-			if (cfg.useTCL) {
-				// TCL in Skyrim = no collision + no character controller
-				// simulation/gravity; prevents feet clipping through ground.
-				actor->SetCollision(false);
-				if (auto* cc = actor->GetCharController()) {
-					cc->flags.set(RE::CHARACTER_FLAGS::kNoSim,
-						RE::CHARACTER_FLAGS::kNoCharacterCollisions,
-						RE::CHARACTER_FLAGS::kNotPushablePermanent);
-					cc->gravity = 0.0f;
-				}
-			}
-			if (cfg.toggleAI) actor->EnableAI(false);
+			actor->EnableAI(false);
 			if (cfg.unequipWeapons) {
 				if (auto* right = static_cast<RE::TESBoundObject*>(actor->GetEquippedObject(false))) {
 					UnequipSlot(actor, right);
@@ -1299,14 +1296,13 @@ namespace VE
 		if (!gate.Install()) return;
 		gate.SetOwned(true);
 		controlsLocked = true;
-		// Showcase camera: the song's authored camera track around the lead
-		// dancer (orbit fallback); camera input enters free camera, 5 s idle
-		// hands the shot back to the preset camera.
+		// Showcase camera: locked to the song's authored camera track around
+		// the lead dancer (orbit fallback). No manual camera or gameplay input.
 		RE::Actor* centerActor = stagePerformers.empty() ? nullptr : stagePerformers.front().get();
 		if (!centerActor) centerActor = RE::PlayerCharacter::GetSingleton();
 		LDACameraController::Get().Start(centerActor, &currentCameraTrack);
-		spdlog::info("[VictoryEncore] player input gated for showcase (preset camera={}, free camera on input)",
-			currentCameraTrack.Valid());
+		spdlog::info("[VictoryEncore] player input gated for showcase (preset camera={}, "
+		             "camera locked to dancer, Space ends)", currentCameraTrack.Valid());
 	}
 
 	void Showcase::UnlockControls()
@@ -1439,35 +1435,17 @@ namespace VE
 		HUDGate::Get().Restore();
 	}
 
-	void Showcase::ApplyVolumeDelta(int a_step)
-	{
-		auto& cfg = Settings::Mutable();
-		cfg.musicVolumePct = (std::clamp)(cfg.musicVolumePct + a_step, 0, 100);
-		LDAAudio::Get().SetVolume(cfg.VolumeRatio());
-		GoroshiAudio::Get().SetVolume(cfg.VolumeRatio());
-		SMFMenu::ShowVolumeToast(cfg.musicVolumePct);
-		Settings::Save();
-		spdlog::info("[VictoryEncore] volume {}%", cfg.musicVolumePct);
-	}
-
-	// Interactive scene keys, active ONLY while a show or preview runs.
-	//   Space        : end the scene (stop music, unlock controls, release camera)
-	//   Numpad +/-   : volume ±5% (hold to repeat every 160 ms)
-	// Free camera owns the shot at first; after 5 s without camera input it
-	// hands back to vanilla idle / Cinemacam's "Start When Idle" cinematic
-	// mode. SessionInputGate zeroes the player's movement/look vectors and
-	// swallows mouse clicks so the dancer stays idle; keys are polled raw
-	// (GetAsyncKeyState) without touching the ControlMap.
+	// The only manual action during a performance is Space to end it.
+	// Everything else (mouse, WASD, LMB/RMB, volume keys, camera control)
+	// is disabled: the dance is the actor's sole idle state and cannot be
+	// interrupted until Space is pressed.
 	void Showcase::HandleSceneHotkeys(float a_delta)
 	{
 		const bool sceneActive = phase != Phase::kIdle || previewMode;
 		if (!sceneActive) {
 			spaceWasDown = false;
-			volPlusWasDown = false;
-			volMinusWasDown = false;
 			return;
 		}
-
 		const bool space = Platform::IsKeyDown(VK_SPACE);
 		if (space && !spaceWasDown) {
 			spdlog::info("[VictoryEncore] Space pressed: ending scene");
@@ -1475,27 +1453,6 @@ namespace VE
 			else StartFadeOut();
 		}
 		spaceWasDown = space;
-
-		const bool plus = Platform::IsKeyDown(VK_ADD);
-		const bool minus = Platform::IsKeyDown(VK_SUBTRACT);
-		const bool initialPress = (plus && !volPlusWasDown) || (minus && !volMinusWasDown);
-		if (plus || minus) {
-			bool trigger = initialPress;
-			if (!initialPress) {
-				volumeHoldTimer += a_delta;
-				if (volumeHoldTimer >= 0.16f) {
-					volumeHoldTimer = 0.0f;
-					trigger = true;
-				}
-			} else {
-				volumeHoldTimer = 0.0f;
-			}
-			if (trigger) ApplyVolumeDelta(plus ? 5 : -5);
-		} else {
-			volumeHoldTimer = 0.0f;
-		}
-		volPlusWasDown = plus;
-		volMinusWasDown = minus;
 	}
 
 	void Showcase::UpdateIntro(float a_delta)
@@ -1508,8 +1465,7 @@ namespace VE
 		else musicTimer += a_delta;
 		lastMusicPos = pos;
 
-		// Showcase camera: preset track around the dancer; camera input takes
-		// over as free camera, 5 s without input returns to the preset camera.
+		// Showcase camera: locked to the song track around the dancer.
 		LDACameraController::Get().Update(a_delta, musicTimer);
 
 		// Strictly inside [0, introEnd): fire every scheduled enemy-kill
@@ -1521,7 +1477,7 @@ namespace VE
 				++planIndex;
 			}
 		}
-		if (musicTimer >= introEnd || !MusicPlaying()) EndIntro();
+		if (musicTimer >= introEnd) EndIntro();
 	}
 
 	void Showcase::EndIntro()
@@ -1565,9 +1521,11 @@ namespace VE
 				}
 			}
 		}
-		if (musicTimer >= songDuration - 0.15f || !MusicPlaying()) {
-			if (previewMode) StopPreview();
-			else StartFadeOut();
+		// No automatic end: the dance loops until Space ends the scene.
+		// Loop the master clock so OAR clip time, facial animation and the
+		// authored camera track stay in sync and never freeze at song end.
+		if (songDuration > 1.0f && musicTimer >= songDuration) {
+			musicTimer = std::fmod(musicTimer, songDuration);
 		}
 	}
 
@@ -1598,7 +1556,7 @@ namespace VE
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		if (!player || player->IsDead()) return;
 		if (previewMode) StopPreview();
-		if (phase != Phase::kIdle) Abort();
+		if (phase != Phase::kIdle) return;
 		ResolveForms();
 		const GoroshiSong* gs = nullptr;
 		const auto it = std::find_if(songView.begin(), songView.end(),
@@ -1633,6 +1591,7 @@ namespace VE
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
 		CaptureStageBackup();
+		ParticipantGuard::Get().Protect(stagePerformers);
 		ApplyStageOptions();
 		BeginDanceStage();
 		const bool playing = song->classic
@@ -1703,39 +1662,46 @@ namespace VE
 		// showcase music goes silent after ~0.8 s.
 		LDAAudio::Get().Update();
 
-		// Execute preview requests queued by the SMF menu. The menu runs in
-		// the input-dispatch chain, where control-map / camera / animation
-		// changes crash other input sinks; here (Actor::Update) it is safe.
-		if (const int request = pendingPreviewRequest.exchange(0, std::memory_order_acq_rel);
-			request != 0) {
-			if (request < 0) {
-				StopPreview();
-			} else {
-				PreviewSong(request);
-			}
-		}
-		if (pendingDismiss.exchange(false, std::memory_order_acq_rel)) {
-			DismissDancers();
-		}
-		if (const int slot = pendingFormationSlot.exchange(-1, std::memory_order_acq_rel); slot >= 0) {
-			LoadFormation(slot);
-		}
-		// Formation preset requests (validated on the engine update thread).
-		if (const int packed = pendingActorAction.exchange(0, std::memory_order_acq_rel); packed != 0) {
-			const auto action = static_cast<ActorAction>(packed / 16);
-			const int slot = packed % 16;
-			switch (action) {
-			case ActorAction::Remove:
-				ClearSlot(slot);
-				break;
-			case ActorAction::Player:
-				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-					AssignSlot(slot, player);
+		// Menu actions are ignored while a show/preview runs: nothing outside
+		// the Space key may cancel or alter the performance.
+		const bool showActive = phase != Phase::kIdle || previewMode;
+		if (!showActive) {
+			if (const int request = pendingPreviewRequest.exchange(0, std::memory_order_acq_rel);
+				request != 0) {
+				if (request < 0) {
+					StopPreview();
+				} else {
+					PreviewSong(request);
 				}
-				break;
-			default:
-				break;
 			}
+			if (pendingDismiss.exchange(false, std::memory_order_acq_rel)) {
+				DismissDancers();
+			}
+			if (const int slot = pendingFormationSlot.exchange(-1, std::memory_order_acq_rel); slot >= 0) {
+				LoadFormation(slot);
+			}
+			if (const int packed = pendingActorAction.exchange(0, std::memory_order_acq_rel); packed != 0) {
+				const auto action = static_cast<ActorAction>(packed / 16);
+				const int slot = packed % 16;
+				switch (action) {
+				case ActorAction::Remove:
+					ClearSlot(slot);
+					break;
+				case ActorAction::Player:
+					if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+						AssignSlot(slot, player);
+					}
+					break;
+				default:
+					break;
+				}
+			}
+		} else {
+			pendingPreviewRequest.store(0, std::memory_order_release);
+			pendingDismiss.store(false, std::memory_order_release);
+			pendingFormationSlot.store(-1, std::memory_order_release);
+			pendingActorAction.store(0, std::memory_order_release);
+			ParticipantGuard::Get().Enforce();
 		}
 
 		clock += a_delta;
@@ -1754,23 +1720,18 @@ namespace VE
 
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		if (!player) return;
-		if (player->IsDead()) {
-			if (!(npcMode && phase != Phase::kIdle)) Abort();
-			else TickPhase(a_delta, player);
-			if (previewMode) StopPreview();
-			return;
-		}
+		// Once a show starts, neither death nor newly arriving hostiles can
+		// cancel it: participants are invulnerable and the dance runs until
+		// Space ends the scene.
 		if (previewMode) {
 			if (phase == Phase::kDance) UpdateDance(a_delta);
 			return;
 		}
 		if (phase != Phase::kIdle) {
-			// Skyrim's combat flag lingers after the last enemy dies; only a
-			// living hostile actively engaging the party should abort the show.
-			if (!npcMode && HasActiveHostile(player, 3000.0f)) Abort();
-			else TickPhase(a_delta, player);
+			TickPhase(a_delta, player);
 			return;
 		}
+		if (player->IsDead()) return;
 
 		const auto& cfg = Settings::Get();
 		if (!cfg.playerVictory && !cfg.followerVictory && !cfg.npcVictory) return;

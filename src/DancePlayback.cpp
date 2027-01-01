@@ -123,16 +123,13 @@ namespace VE
 			}
 			return;
 		}
-		// Priority guard: OAR submods have unique top priorities, but a higher
-		// behavior-graph state (combat/weapon idle, random idle from another
-		// mod, kill replay) can still evict the dance clip. Re-assert only on
-		// dancers that already had a live clocked dance clip and lost it (with
-		// a cooldown); dancers that never clocked are handled by the initial
-		// kick and bounded retries above — sending IdleForceDefaultState to
-		// them every second would reset their graph before OAR can start the
-		// dance, leaving them stuck in the standing idle.
+		// Priority guard: no external graph state may evict the dance while
+		// the show runs. Re-assert any dancer whose live clocked clip was lost
+		// (short cooldown), and keep trying for any dancer that never clocked
+		// after the initial bounded retries.
 		if (!a_reassert || elapsed < 1.5f || a_targets.empty()) return;
-		constexpr float kReassertCooldown = 2.0f;
+		constexpr float kReassertCooldown = 0.6f;
+		constexpr float kLateStartRetry = 1.5f;
 		const auto clocked = clock.ClockedCharacters();
 		for (const auto& target : a_targets) {
 			if (!target.character) continue;
@@ -140,11 +137,14 @@ namespace VE
 				everClocked.insert(target.character);
 				continue;
 			}
-			if (!everClocked.contains(target.character)) continue;
+			const bool needsKick = everClocked.contains(target.character) || elapsed >= 3.0f;
+			if (!needsKick) continue;
 			auto* actor = target.actor.get();
 			if (!actor || actor->IsDead()) continue;
 			const auto it = lastReassert.find(target.character);
-			if (it != lastReassert.end() && elapsed - it->second < kReassertCooldown) continue;
+			const float cooldown = everClocked.contains(target.character)
+				? kReassertCooldown : kLateStartRetry;
+			if (it != lastReassert.end() && elapsed - it->second < cooldown) continue;
 			lastReassert[target.character] = elapsed;
 			KickIdle(actor);
 			spdlog::info("[VictoryEncore] OAR dance priority re-assert on '{}' (token={})",

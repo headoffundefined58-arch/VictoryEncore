@@ -1,0 +1,31 @@
+#pragma once
+
+#include <vector>
+
+namespace VE
+{
+	// Makes every performer of a victory showcase invulnerable and immune to
+	// stagger, knockback, grabs, paralysis and AI/scene state changes until
+	// the performance ends.
+	//
+	// Hooks Actor::HandleHealthDamage (vtable 0x104) and Actor::KillImpl
+	// (0x10E) on each unique actor vtable used by the cast, and re-enforces
+	// the physical/AI/actor-value locks every frame.
+	class ParticipantGuard
+	{
+	public:
+		static ParticipantGuard& Get();
+
+		void Protect(const std::vector<RE::NiPointer<RE::Actor>>& a_actors);
+		void Unprotect();
+		void Enforce();
+
+		[[nodiscard]] bool IsProtected(RE::Actor* a_actor) const noexcept;
+		[[nodiscard]] bool Active() const noexcept;
+
+	private:
+		ParticipantGuard() = default;
+		ParticipantGuard(const ParticipantGuard&) = delete;
+		ParticipantGuard& operator=(const ParticipantGuard&) = delete;
+	};
+}

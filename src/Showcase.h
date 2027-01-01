@@ -204,8 +204,9 @@ namespace VE
 		float                                cYaw{ 0.0f };
 		// Intro replay state is represented by Phase::kIntro; the dance
 		// clock runs continuously from the first frame of the music in both
-		// phases. Vanilla idle / Cinemacam cinematic camera is untouched
-		// after the free camera's 5 s idle hand-back.
+		// phases. The showcase camera stays locked to the lead dancer until
+		// Space ends the performance; vanilla idle / Cinemacam are restored
+		// afterwards.
 
 		std::unordered_set<std::string>      knownKillmoves{};
 		std::vector<CapturedAction>          plan{};
@@ -232,9 +233,6 @@ namespace VE
 
 		bool                                 controlsLocked{ false };
 		bool                                 spaceWasDown{ false };
-		bool                                 volPlusWasDown{ false };
-		bool                                 volMinusWasDown{ false };
-		float                                volumeHoldTimer{ 0.0f };
 
 		AnimEventSink*                       sink{ nullptr };
 		DeathEventSink*                      deathSink{ nullptr };
@@ -263,7 +261,6 @@ namespace VE
 		void StartFadeOut();
 		void Abort();
 		void HandleSceneHotkeys(float a_delta);
-		void ApplyVolumeDelta(int a_step);
 		void BeginDanceStage();
 		void ClearDance();
 		void LockControls();

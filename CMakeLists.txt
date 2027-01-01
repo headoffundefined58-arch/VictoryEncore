@@ -34,6 +34,7 @@ set(SOURCES
     src/LDAFacial.cpp
     src/LDAAnimationClock.cpp
     src/LDACamera.cpp
+    src/ParticipantGuard.cpp
     src/HUDGate.cpp
     src/SessionInputGate.cpp
     src/MusicAnalyzer.cpp

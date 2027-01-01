@@ -2,7 +2,6 @@
 
 #include "LDACamera.h"
 #include "Platform.h"
-#include "SessionInputGate.h"
 
 #include <windows.h>
 
@@ -16,14 +15,11 @@ namespace
 {
 	constexpr float kPi = 3.14159265358979323846f;
 	constexpr float kDeg2Rad = kPi / 180.0f;
-	constexpr float kMaxPitch = 1.45f;          // ~83 degrees
-	constexpr float kLookSensitivity = 0.0022f; // radians per mouse count
-	constexpr float kMoveSpeed = 260.0f;        // units per second
-	constexpr float kIdleHandbackSeconds = 5.0f;
 	constexpr float kOrbitRadius = 300.0f;
 	constexpr float kOrbitHeight = 62.0f;
 	constexpr float kOrbitLookZ = 96.0f;
 	constexpr float kOrbitSpeed = 0.42f;        // radians per second
+	constexpr float kMaxStageSampleDistance = 2000.0f; // authored samples are stage-local
 
 	// LDA:R: FreeCameraState vtable slots 4 (GetRotation) and 5
 	// (GetTranslation) are overridden while the session owns the camera.
@@ -163,19 +159,11 @@ namespace
 		const RE::NiPoint3 f = Norm(a_forward);
 		RE::NiPoint3 r = Norm(f.Cross(a_up));
 		if (r.Length() < 0.5f) {
-			// forward parallel to up: pick any perpendicular axis
 			r = Norm(f.Cross(RE::NiPoint3{ 0.0f, 1.0f, 0.0f }));
 			if (r.Length() < 0.5f) r = Norm(f.Cross(RE::NiPoint3{ 1.0f, 0.0f, 0.0f }));
 		}
 		const RE::NiPoint3 u = r.Cross(f);
 		return QuatFromColumns(r, f, u);
-	}
-
-	// Skyrim heading: yaw 0 faces +Y, yaw increases turning right.
-	RE::NiPoint3 ForwardFromYawPitch(float a_yaw, float a_pitch)
-	{
-		const float cp = std::cos(a_pitch);
-		return RE::NiPoint3{ std::sin(a_yaw) * cp, std::cos(a_yaw) * cp, std::sin(a_pitch) };
 	}
 
 	bool Executable(std::uintptr_t a_address) noexcept
@@ -208,6 +196,10 @@ namespace
 			spdlog::debug("[VictoryEncore] showcase camera re-asserts FreeCameraState");
 			cam->SetState(freeState);
 		}
+		// Vanilla auto-vanity / Cinemacam must never take the shot away from
+		// the dancer while the performance is running.
+		cam->allowAutoVanityMode = false;
+		cam->idleTimer = 0.0f;
 	}
 
 	void CameraRotationThunk(RE::TESCameraState* a_state, RE::NiQuaternion& a_out)
@@ -272,13 +264,6 @@ namespace
 
 	// Measures the fixed mapping between the engine's camera-state rotation
 	// quaternion and the Look convention (local +Y forward, +Z up).
-	//
-	// The engine renders a camera state rotation q by applying the quaternion's
-	// rotation matrix to the camera local frame. In the third-person state the
-	// camera is known to look at its target, so the world direction toward the
-	// target identifies which local axis is "forward" and world up identifies
-	// "up". From that the calibration quaternion K (q_engine = lookDir * K) is
-	// exact for every camera state, including FreeCameraState.
 	RE::NiQuaternion MeasureCalibration()
 	{
 		auto* cam = RE::PlayerCamera::GetSingleton();
@@ -439,7 +424,9 @@ namespace VE
 			g_savedIdleTimer = cam->idleTimer;
 		}
 		cam->ForceThirdPerson();
-		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+		if (auto* dancer = subject.get()) {
+			cam->cameraTarget = dancer->GetHandle();
+		} else if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 			cam->cameraTarget = player->GetHandle();
 		}
 		// Keep the vanilla idle (auto-vanity) camera out of the shot while the
@@ -493,13 +480,15 @@ namespace VE
 		}
 		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
 			if (a_fov > 10.0f && a_fov < 130.0f) cam->worldFOV = a_fov;
+			if (auto* dancer = subject.get()) {
+				cam->cameraTarget = dancer->GetHandle();
+			}
 		}
 	}
 
 	void LDACameraController::Start(RE::Actor* a_subject, const CameraTrack* a_track)
 	{
 		if (active) {
-			// Already running: just refresh the subject / track.
 			if (a_subject) subject = RE::NiPointer<RE::Actor>{ a_subject };
 			if (a_track && a_track->Valid()) presetTrack = *a_track;
 			return;
@@ -515,17 +504,13 @@ namespace VE
 		}
 
 		active = true;
-		freeActive = false;
-		idleTimer = 0.0f;
-
 		BorrowCameraFromCinemacam();
 		BeginOwnership();
 
 		spdlog::info("[VictoryEncore] showcase camera started: subject='{}' preset={} "
-		             "samples={} duration={:.2f}s fov={:.0f} (mouse = free camera, WASD = move, "
-		             "idle {:.0f}s -> back to preset)",
+		             "samples={} duration={:.2f}s fov={:.0f} (camera locked to dancer)",
 			a_subject->GetName(), presetTrack.Valid(), presetTrack.samples.size(),
-			presetTrack.duration, presetTrack.fov, kIdleHandbackSeconds);
+			presetTrack.duration, presetTrack.fov);
 	}
 
 	bool LDACameraController::ComputeShowcasePose(float a_time, RE::NiPoint3& a_pos,
@@ -542,35 +527,40 @@ namespace VE
 			std::array<float, 3> p{};
 			std::array<float, 4> r{};
 			if (presetTrack.Sample(a_time, p, r)) {
-				RE::NiQuaternion q{};
-				q.x = r[0];
-				q.y = r[1];
-				q.z = r[2];
-				q.w = r[3];
-				const RE::NiQuaternion sampleYaw = YawQuat(presetTrack.yawDegrees * kDeg2Rad);
-				q = QuatUnit(QuatMul(q, sampleYaw));
+				const float sampleDist = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+				if (sampleDist <= kMaxStageSampleDistance) {
+					RE::NiQuaternion q{};
+					q.x = r[0];
+					q.y = r[1];
+					q.z = r[2];
+					q.w = r[3];
+					const RE::NiQuaternion sampleYaw = YawQuat(presetTrack.yawDegrees * kDeg2Rad);
+					q = QuatUnit(QuatMul(q, sampleYaw));
 
-				RE::NiPoint3 fwdAxis{ 0.0f, 1.0f, 0.0f };
-				if (presetTrack.forward == "+X") fwdAxis = { 1.0f, 0.0f, 0.0f };
-				else if (presetTrack.forward == "-X") fwdAxis = { -1.0f, 0.0f, 0.0f };
-				else if (presetTrack.forward == "-Y") fwdAxis = { 0.0f, -1.0f, 0.0f };
-				else if (presetTrack.forward == "+Z") fwdAxis = { 0.0f, 0.0f, 1.0f };
-				else if (presetTrack.forward == "-Z") fwdAxis = { 0.0f, 0.0f, -1.0f };
+					RE::NiPoint3 fwdAxis{ 0.0f, 1.0f, 0.0f };
+					if (presetTrack.forward == "+X") fwdAxis = { 1.0f, 0.0f, 0.0f };
+					else if (presetTrack.forward == "-X") fwdAxis = { -1.0f, 0.0f, 0.0f };
+					else if (presetTrack.forward == "-Y") fwdAxis = { 0.0f, -1.0f, 0.0f };
+					else if (presetTrack.forward == "+Z") fwdAxis = { 0.0f, 0.0f, 1.0f };
+					else if (presetTrack.forward == "-Z") fwdAxis = { 0.0f, 0.0f, -1.0f };
 
-				const RE::NiPoint3 f = RotateByQuat(q, fwdAxis);
-				RE::NiPoint3 up = RotateByQuat(q, RE::NiPoint3{ 0.0f, 0.0f, 1.0f });
-				if (std::abs(Norm(f).Dot(Norm(up))) > 0.99f) {
-					up = RotateByQuat(q, RE::NiPoint3{ 0.0f, 1.0f, 0.0f });
+					const RE::NiPoint3 f = RotateByQuat(q, fwdAxis);
+					RE::NiPoint3 up = RotateByQuat(q, RE::NiPoint3{ 0.0f, 0.0f, 1.0f });
+					if (std::abs(Norm(f).Dot(Norm(up))) > 0.99f) {
+						up = RotateByQuat(q, RE::NiPoint3{ 0.0f, 1.0f, 0.0f });
+					}
+					const RE::NiQuaternion localLook = LookQuat(f, up);
+					// Sample coordinates are stage-local (Skyrim Z-up, recorded
+					// relative to the dancer); rotate into the dancer's current yaw.
+					a_pos = stage + RotateByQuat(stageRot, RE::NiPoint3{ p[0], p[1], p[2] });
+					a_pos.z += presetTrack.heightOffset;
+					a_lookDir = QuatUnit(QuatMul(stageRot, localLook));
+					const float fov = presetTrack.fov;
+					a_fov = (fov > 15.0f && fov < 120.0f) ? fov : 60.0f;
+					return true;
 				}
-				const RE::NiQuaternion localLook = LookQuat(f, up);
-				// Sample coordinates are stage-local (Skyrim Z-up, recorded
-				// relative to the dancer); rotate into the dancer's current yaw.
-				a_pos = stage + RotateByQuat(stageRot, RE::NiPoint3{ p[0], p[1], p[2] });
-				a_pos.z += presetTrack.heightOffset;
-				a_lookDir = QuatUnit(QuatMul(stageRot, localLook));
-				const float fov = presetTrack.fov;
-				a_fov = (fov > 15.0f && fov < 120.0f) ? fov : 60.0f;
-				return true;
+				spdlog::warn("[VictoryEncore] camera sample {:.2f}s is off-stage (dist={:.0f}); "
+				             "using dancer orbit", a_time, sampleDist);
 			}
 		}
 
@@ -586,93 +576,13 @@ namespace VE
 		return true;
 	}
 
-	void LDACameraController::EnterFreeFromPreset(const RE::NiQuaternion& a_lookDir,
-		const RE::NiPoint3& a_pos, float a_fov)
-	{
-		const RE::NiPoint3 fwd = RotateByQuat(a_lookDir, RE::NiPoint3{ 0.0f, 1.0f, 0.0f });
-		yaw = std::atan2(fwd.x, fwd.y);
-		pitch = std::asin((std::clamp)(Norm(fwd).z, -1.0f, 1.0f));
-		freePos = a_pos;
-		fov = a_fov;
-		freeActive = true;
-		idleTimer = 0.0f;
-	}
-
-	void LDACameraController::PublishFree()
-	{
-		const RE::NiQuaternion look = LookQuat(ForwardFromYawPitch(yaw, pitch), RE::NiPoint3{ 0.0f, 0.0f, 1.0f });
-		ApplyPose(freePos, look, fov);
-	}
-
 	void LDACameraController::Update(float a_delta, float a_musicTime)
 	{
 		if (!active) return;
-
-		auto* ui = RE::UI::GetSingleton();
-		const bool menuOpen = ui && ui->IsShowingMenus();
-
-		float dx = 0.0f, dy = 0.0f;
-		SessionInputGate::Get().TakeMouseDelta(dx, dy);
-		if (menuOpen) { dx = 0.0f; dy = 0.0f; }
-
-		const bool rise = !menuOpen && Platform::IsKeyDown('W');
-		const bool descend = !menuOpen && Platform::IsKeyDown('S');
-		const bool left = !menuOpen && Platform::IsKeyDown('A');
-		const bool right = !menuOpen && Platform::IsKeyDown('D');
-		const bool hasInput = (std::abs(dx) > 0.01f || std::abs(dy) > 0.01f ||
-			rise || descend || left || right);
-
-		const auto applyInput = [&]() {
-			yaw += dx * kLookSensitivity;
-			pitch = (std::clamp)(pitch + dy * kLookSensitivity, -kMaxPitch, kMaxPitch);
-			if (yaw > kPi) yaw -= 2.0f * kPi;
-			if (yaw < -kPi) yaw += 2.0f * kPi;
-			if (rise || descend || left || right) {
-				const float cy = std::cos(yaw);
-				const float sy = std::sin(yaw);
-				RE::NiPoint3 move{};
-				if (rise) move.z += 1.0f;
-				if (descend) move.z -= 1.0f;
-				if (right) { move.x += cy; move.y -= sy; }
-				if (left) { move.x -= cy; move.y += sy; }
-				const float len = move.Length();
-				if (len > 1e-4f) freePos = freePos + (move / len) * (kMoveSpeed * a_delta);
-			}
-		};
-
-		if (freeActive) {
-			if (hasInput) {
-				idleTimer = 0.0f;
-				applyInput();
-				PublishFree();
-				return;
-			}
-			idleTimer += a_delta;
-			if (idleTimer < kIdleHandbackSeconds) {
-				PublishFree();
-				return;
-			}
-			// 5 s without camera input: the preset showcase camera takes the
-			// shot back (cinematic camera replaces manual control).
-			freeActive = false;
-			idleTimer = 0.0f;
-			spdlog::info("[VictoryEncore] free camera idle {:.0f}s: handed back to preset showcase camera",
-				kIdleHandbackSeconds);
-		}
-
 		RE::NiPoint3 pos{};
 		RE::NiQuaternion look = QuatIdentity();
 		float poseFov = 60.0f;
 		if (!ComputeShowcasePose(a_musicTime, pos, look, poseFov)) return;
-
-		if (hasInput) {
-			// Any camera input takes manual control from the current pose.
-			EnterFreeFromPreset(look, pos, poseFov);
-			applyInput();
-			PublishFree();
-			spdlog::info("[VictoryEncore] free camera engaged by camera input");
-			return;
-		}
 		ApplyPose(pos, look, poseFov);
 	}
 
@@ -684,12 +594,6 @@ namespace VE
 			spdlog::info("[VictoryEncore] showcase camera stopped");
 		}
 		active = false;
-		freeActive = false;
-		idleTimer = 0.0f;
-		freePos = {};
-		yaw = 0.0f;
-		pitch = 0.0f;
-		fov = 60.0f;
 		subject = nullptr;
 		presetTrack = CameraTrack{};
 	}
