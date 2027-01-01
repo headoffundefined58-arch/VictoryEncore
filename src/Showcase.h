@@ -64,6 +64,20 @@ namespace VE
 		void SetFormationAt(int a_index, const DancerOffset& a_offset);
 		[[nodiscard]] std::string DancerName(int a_index) const;
 
+		// LDA-R performer-slot model: ANY character (the player included)
+		// can occupy a slot; "place" moves the slot occupant to the spot
+		// where the player stands, with the player's heading.
+		struct SlotCandidate
+		{
+			RE::ActorHandle handle{};
+			std::string     name{};
+			bool            isPlayer{ false };
+		};
+		void AssignSlot(int a_index, RE::Actor* a_actor);
+		void ClearSlot(int a_index);
+		[[nodiscard]] RE::Actor* SlotActor(int a_index) const;
+		[[nodiscard]] std::vector<SlotCandidate> SlotCandidates() const;
+
 	private:
 		enum class Phase
 		{
@@ -129,6 +143,20 @@ namespace VE
 		RE::NiPointer<RE::Actor>             winner{};
 		std::vector<RE::NiPointer<RE::Actor>> stagePerformers{};
 		std::vector<StageBackup>             stageBackup{};
+		// LDA-R slots: persistent manual assignments of any character
+		// (player included) to performer slot i. Survive showcases; a valid
+		// slot occupant is preferred when the next show casts its dancers.
+		std::array<RE::ActorHandle, Settings::kMaxDancerSlots> slotActors{};
+		// LDA-R Capture(p): the absolute spot the player stood on when the
+		// slot was placed (position + heading). Slot 0 doubles as the stage
+		// anchor; later showcases restore these exact spots.
+		struct SlotPlacement
+		{
+			RE::NiPoint3 pos{};
+			float        yawDeg{ 0.0f };
+			bool         valid{ false };
+		};
+		std::array<SlotPlacement, Settings::kMaxDancerSlots> slotPlacements{};
 
 		std::unordered_set<std::string>      knownKillmoves{};
 		std::vector<CapturedAction>          plan{};

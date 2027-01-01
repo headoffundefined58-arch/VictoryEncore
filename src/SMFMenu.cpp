@@ -284,6 +284,25 @@ namespace VE
 					g_api.endCombo();
 				}
 
+				// LDA-R casting: assign ANY character (player or nearby NPC)
+				// to the selected slot. Storing a handle is main-thread-safe;
+				// no deferral needed.
+				const auto candidates = Showcase::Get().SlotCandidates();
+				const std::string assignLabel = std::string(T(Str::AssignCharacter)) + "##ve_assign";
+				if (!candidates.empty() && g_api.beginCombo(assignLabel.c_str(),
+					Showcase::Get().DancerName(g_dancerIndex).c_str(), 0)) {
+					for (const auto& cand : candidates) {
+						const std::string label =
+							(cand.isPlayer ? "[P] " : "") + cand.name +
+							"##ve_cand_" + std::to_string(
+								cand.handle.get() ? cand.handle.get()->GetFormID() : 0);
+						if (g_api.selectable(label.c_str(), false, 0, Vec2{ 0.0f, 0.0f })) {
+							Showcase::Get().AssignSlot(g_dancerIndex, cand.handle.get().get());
+						}
+					}
+					g_api.endCombo();
+				}
+
 				// LDA-R actor management: place the selected dancer in front of
 				// the player (player position + heading * 150 units), facing the
 				// lead. On-stage dancers move immediately; the offset is also

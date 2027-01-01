@@ -198,6 +198,11 @@ namespace VE
 	std::string Showcase::DancerName(int a_index) const
 	{
 		const std::string fallback = "Dancer " + std::to_string(a_index + 1);
+		// LDA-R slots: a manual assignment (player or any NPC) is the
+		// authoritative occupant of the slot.
+		if (a_index >= 0 && a_index < static_cast<int>(Settings::kMaxDancerSlots)) {
+			if (auto* assigned = SlotActor(a_index)) return assigned->GetName();
+		}
 		if (a_index == 0 && winner.get()) return winner.get()->GetName();
 		if (a_index < static_cast<int>(stagePerformers.size())) {
 			if (auto* actor = stagePerformers[static_cast<std::size_t>(a_index)].get()) {
@@ -212,6 +217,81 @@ namespace VE
 			}
 		}
 		return fallback;
+	}
+
+	// ---- LDA-R performer slots --------------------------------------------
+	// Any character may occupy a slot: the player themselves, followers or
+	// any NPC around. Assigning only stores a handle (no control-map, AI or
+	// position change), so it is safe to do directly from menu callbacks.
+
+	bool SlotUsable(RE::Actor* a_actor)
+	{
+		return a_actor && a_actor->GetParentCell() && !a_actor->IsDeleted() &&
+		       !a_actor->IsDisabled() && !a_actor->IsDead();
+	}
+
+	void Showcase::AssignSlot(int a_index, RE::Actor* a_actor)
+	{
+		if (a_index < 0 || a_index >= static_cast<int>(Settings::kMaxDancerSlots)) return;
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (a_actor && a_actor != player && !SlotUsable(a_actor)) {
+			spdlog::info("[VictoryEncore] slot {} assignment rejected: actor unusable", a_index + 1);
+			return;
+		}
+		// One actor occupies at most one slot.
+		for (std::size_t i = 0; i < slotActors.size(); ++i) {
+			if (static_cast<int>(i) != a_index && slotActors[i] &&
+				slotActors[i].get().get() == a_actor) {
+				slotActors[i] = {};
+			}
+		}
+		slotActors[static_cast<std::size_t>(a_index)] =
+			a_actor ? a_actor->GetHandle() : RE::ActorHandle{};
+		spdlog::info("[VictoryEncore] slot {} assigned: {}", a_index + 1,
+			a_actor ? a_actor->GetName() : "(cleared)");
+	}
+
+	void Showcase::ClearSlot(int a_index)
+	{
+		AssignSlot(a_index, nullptr);
+	}
+
+	RE::Actor* Showcase::SlotActor(int a_index) const
+	{
+		if (a_index < 0 || a_index >= static_cast<int>(Settings::kMaxDancerSlots)) return nullptr;
+		const auto& handle = slotActors[static_cast<std::size_t>(a_index)];
+		if (!handle) return nullptr;
+		auto* actor = handle.get().get();
+		return actor && SlotUsable(actor) ? actor : nullptr;
+	}
+
+	// Candidates for slot assignment: the player first, then every usable
+	// actor within a 2000-unit radius (LDA-R uses the same "people around
+	// you" notion for its casting UI).
+	std::vector<Showcase::SlotCandidate> Showcase::SlotCandidates() const
+	{
+		std::vector<SlotCandidate> out;
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player || !player->GetParentCell()) return out;
+		out.push_back({ player->GetHandle(), player->GetName(), true });
+		std::unordered_set<RE::Actor*> seen{ player };
+		const auto origin = player->GetPosition();
+		auto process = [&](RE::Actor* actor) {
+			if (!actor || !SlotUsable(actor) || seen.contains(actor)) return;
+			if (actor->GetPosition().GetSquaredDistance(origin) > 2000.0f * 2000.0f) return;
+			if (auto* state = actor->AsActorState(); state && state->IsBleedingOut()) return;
+			seen.insert(actor);
+			out.push_back({ actor->GetHandle(), actor->GetName(), false });
+		};
+		auto* processLists = RE::ProcessLists::GetSingleton();
+		if (processLists) {
+			for (const auto& handle : processLists->highActorHandles) {
+				process(handle.get().get());
+			}
+		}
+		// Keep the list bounded for the combo UI.
+		if (out.size() > 32) out.resize(32);
+		return out;
 	}
 
 	void Showcase::LoadKillmoveTable()
@@ -750,29 +830,63 @@ namespace VE
 	void Showcase::AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors)
 	{
 		ClearStagePerformers();
+		// LDA-R casting: manually assigned slots come first, in slot order;
+		// the winners passed in fill the remaining slots (no duplicates).
+		std::unordered_set<RE::Actor*> cast{};
+		for (std::size_t i = 0; i < slotActors.size(); ++i) {
+			auto* actor = SlotActor(static_cast<int>(i));
+			if (actor && !cast.contains(actor)) {
+				stagePerformers.emplace_back(actor);
+				cast.insert(actor);
+			}
+		}
 		for (const auto& handle : a_actors) {
 			auto* actor = handle.get();
-			if (!actor) continue;
-			stagePerformers.push_back(handle);
+			if (actor && !cast.contains(actor)) {
+				stagePerformers.push_back(handle);
+				cast.insert(actor);
+			}
 		}
-		// Place dancers according to the configured formation, relative to the
-		// winner's position and heading (same convention as the original dance mods).
-		auto* lead = stagePerformers.empty() ? nullptr : stagePerformers.front().get();
-		if (lead) {
-			const auto base = lead->GetPosition();
-			const float rad = lead->GetAngleZ() * 0.0174532925f;
+		// Stage anchor: the slot-0 captured spot when present (LDA-R
+		// restage), otherwise the lead's live position. Placed slots are
+		// restored to their captured absolute spots; every other dancer
+		// keeps the formation offset relative to the anchor.
+		const bool anchorCaptured = slotPlacements[0].valid &&
+			stagePerformers.size() > 1;
+		RE::NiPoint3 anchorPos{};
+		float anchorYaw = 0.0f;
+		if (!stagePerformers.empty()) {
+			auto* lead = stagePerformers.front().get();
+			if (anchorCaptured) {
+				anchorPos = slotPlacements[0].pos;
+				anchorYaw = slotPlacements[0].yawDeg;
+			} else {
+				anchorPos = lead->GetPosition();
+				anchorYaw = lead->GetAngleZ();
+			}
+			const float rad = anchorYaw * 0.0174532925f;
 			const float sinA = std::sin(rad);
 			const float cosA = std::cos(rad);
 			for (std::size_t i = 0; i < stagePerformers.size(); ++i) {
 				auto* actor = stagePerformers[i].get();
 				if (!actor) continue;
-				const auto off = FormationAt(static_cast<int>(i));
-				if (i > 0) {
-					const float nx = base.x + off.x * sinA + off.y * cosA;
-					const float ny = base.y + off.x * cosA - off.y * sinA;
-					actor->SetPosition(RE::NiPoint3{ nx, ny, base.z }, true);
+				if (i == 0) {
+					if (anchorCaptured && actor != RE::PlayerCharacter::GetSingleton()) {
+						actor->SetPosition(anchorPos, true);
+						actor->SetRotationZ(anchorYaw);
+					}
+					continue;
 				}
-				actor->SetRotationZ(lead->GetAngleZ() + off.angle);
+				if (i < slotPlacements.size() && slotPlacements[i].valid) {
+					actor->SetPosition(slotPlacements[i].pos, true);
+					actor->SetRotationZ(slotPlacements[i].yawDeg);
+					continue;
+				}
+				const auto off = FormationAt(static_cast<int>(i));
+				const float nx = anchorPos.x + off.x * sinA + off.y * cosA;
+				const float ny = anchorPos.y + off.x * cosA - off.y * sinA;
+				actor->SetPosition(RE::NiPoint3{ nx, ny, anchorPos.z }, true);
+				actor->SetRotationZ(anchorYaw + off.angle);
 			}
 		}
 	}
@@ -1036,12 +1150,12 @@ namespace VE
 		cameraOwned = false;
 	}
 
-	// LDA:R actor management: place the dancer of slot a_index in front of
-	// the player (player position + heading * 150 units), facing the player.
-	// While the troupe is on stage the dancer moves immediately; the relative
-	// offset is stored in the formation either way, so the placement persists
-	// for every later showcase. Works for the lead (slot 1) and every
-	// assigned follower (slots 2..n).
+	// LDA:R Place(i): capture the player's current position + heading and
+	// move the slot-i occupant there. The occupant can be ANY character —
+	// the player themselves (their dance spot becomes where they stand; no
+	// teleport needed) or any assigned NPC/follower (teleported with
+	// SetPosition + heading). The relative offset is stored in the
+	// formation so the placement persists for every later showcase.
 	void Showcase::PlaceDancer(int a_index)
 	{
 		if (a_index < 0 || a_index >= static_cast<int>(Settings::kMaxDancerSlots)) return;
@@ -1052,28 +1166,34 @@ namespace VE
 		const float rad = yawDeg * 0.0174532925f;
 		const float sinA = std::sin(rad);
 		const float cosA = std::cos(rad);
-		const float dist = 150.0f;
-		const RE::NiPoint3 point{ base.x + sinA * dist, base.y + cosA * dist, base.z };
 
-		// Store the offset relative to the future lead winner standing where
-		// the player stands now (same convention as AddStagePerformers).
-		const float relX = sinA * dist;
-		const float relY = cosA * dist;
-		DancerOffset off;
-		off.x = relX * sinA + relY * cosA;
-		off.y = relX * cosA - relY * sinA;
-		off.angle = 180.0f; // face the lead
-		SetFormationAt(a_index, off);
-
-		if (a_index < static_cast<int>(stagePerformers.size())) {
-			if (auto* actor = stagePerformers[static_cast<std::size_t>(a_index)].get();
-				actor && !actor->IsDead()) {
-				actor->SetPosition(point, true);
-				actor->SetRotationZ(yawDeg + 180.0f);
-			}
+		RE::Actor* occupant = SlotActor(a_index);
+		if (!occupant && a_index < static_cast<int>(stagePerformers.size())) {
+			occupant = stagePerformers[static_cast<std::size_t>(a_index)].get();
 		}
-		spdlog::info("[VictoryEncore] dancer {} placed at ({:.0f}, {:.0f}, {:.0f}) facing the lead",
-			a_index + 1, point.x, point.y, point.z);
+		if (!occupant || !SlotUsable(occupant)) {
+			spdlog::info("[VictoryEncore] place: slot {} has no usable occupant", a_index + 1);
+			return;
+		}
+
+		if (occupant == player) {
+			// The player is a performer: their dance position is exactly
+			// where they stand right now (LDA-R MovePlayerToStart model).
+			slotPlacements[static_cast<std::size_t>(a_index)] = { base, yawDeg, true };
+			spdlog::info("[VictoryEncore] player dance spot captured at ({:.0f}, {:.0f}, {:.0f})",
+				base.x, base.y, base.z);
+			return;
+		}
+
+		// NPC occupant: teleport to the player's spot, facing the same
+		// heading the player holds (LDA-R Capture(p) -> PlaceAt semantics),
+		// and remember the absolute spot for later showcases.
+		const RE::NiPoint3 point{ base.x, base.y, base.z };
+		occupant->SetPosition(point, true);
+		occupant->SetRotationZ(yawDeg);
+		slotPlacements[static_cast<std::size_t>(a_index)] = { point, yawDeg, true };
+		spdlog::info("[VictoryEncore] slot {} placed '{}' at ({:.0f}, {:.0f}, {:.0f})",
+			a_index + 1, occupant->GetName(), point.x, point.y, point.z);
 	}
 
 	void Showcase::ApplyVolumeDelta(int a_step)

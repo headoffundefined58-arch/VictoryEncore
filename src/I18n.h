@@ -30,6 +30,7 @@ namespace VE
 			LoadFormation,
 			Position,
 			PlacePosition,
+			AssignCharacter,
 			Dancer,
 			OffsetY,
 			OffsetX,

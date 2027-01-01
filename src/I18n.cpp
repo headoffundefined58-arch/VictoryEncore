@@ -45,6 +45,7 @@ namespace
 		"Load formation",
 		"Position",
 		"Set Position (player front)",
+		"Assign Character",
 		"Dancer",
 		"Dancer Position Y",
 		"Dancer Position X",
