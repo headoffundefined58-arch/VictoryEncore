@@ -39,12 +39,17 @@ namespace VE
 			const RE::NiPoint3& a_forward, float a_fov);
 
 		// --- Manual camera override (interactive scene) ---
-		// W/S forward+back, A/D strafe, R/F lift. Any of these interrupts the
-		// automatic camera; 3 s without input smoothly returns to the
-		// automatic pose (exponential decay of the accumulated offset).
+		// Mouse buttons gate the mode: LMB engages manual control (freezes
+		// the automatic cinematic and captures its current pose), RMB hands
+		// the camera back (smooth glide from the manual spot to the live
+		// automatic pose). While manual, WASD moves the camera along its own
+		// forward/right and R/F lift it.
 		void UpdateManual(float a_delta);
-		[[nodiscard]] const RE::NiPoint3& ManualOffset() const noexcept { return manualOffset; }
-		[[nodiscard]] bool IsManual() const noexcept { return manual; }
+		[[nodiscard]] bool IsManual() const noexcept { return manualActive; }
+		[[nodiscard]] const RE::NiPoint3& ManualPos() const noexcept { return manualPos; }
+		[[nodiscard]] const RE::NiPoint3& ManualFwd() const noexcept { return manualFwd; }
+		// Glide residue after leaving manual mode (decays to zero).
+		[[nodiscard]] const RE::NiPoint3& ResumeOffset() const noexcept { return resumeOffset; }
 
 	private:
 		LDACameraController() = default;
@@ -59,10 +64,14 @@ namespace VE
 		float         smoothYaw{ 0.0f };
 		bool          smoothInit{ false };
 		RE::NiPoint3  lastForward{ 1.0f, 0.0f, 0.0f };
-		RE::NiPoint3  manualOffset{};  // accumulated manual camera displacement
-		float         idleTimer{ 0.0f };
+		RE::NiPoint3  lastPosePos{};   // last pose published through ApplyPose
+		RE::NiPoint3  manualPos{};     // absolute manual camera position
+		RE::NiPoint3  manualFwd{};     // camera direction captured on engage
+		RE::NiPoint3  resumeOffset{};  // glide residue back to the auto pose
 		bool          active{ false };
-		bool          manual{ false };
+		bool          manualActive{ false };
+		bool          lmbWasDown{ false };
+		bool          rmbWasDown{ false };
 		bool          returning{ false };
 
 		void Restore();

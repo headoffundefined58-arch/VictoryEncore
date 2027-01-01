@@ -268,11 +268,15 @@ namespace VE
 		}
 		EnsureOwned(dancer.get());
 		{
-			std::scoped_lock lock(g_poseLock);
-			g_posePos = a_worldPos;
-			g_poseRot = QuatFromForwardUp(a_forward, { 0.0f, 0.0f, 1.0f });
-			g_poseValid = true;
-		}
+			std	{
+		std::scoped_lock lock(g_poseLock);
+		g_posePos = a_worldPos;
+		g_poseRot = QuatFromForwardUp(a_forward, { 0.0f, 0.0f, 1.0f });
+		g_poseValid = true;
+	}
+	// Remember the live pose: LMB captures it for a seamless manual switch.
+	lastPosePos = a_worldPos;
+	lastForward = a_forward;
 		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
 			if (a_fov > 10.0f && a_fov < 130.0f) {
 				cam->worldFOV = a_fov;
@@ -305,26 +309,50 @@ namespace VE
 		}
 	}
 
+	// Interactive scene camera: mouse buttons gate the mode.
+	//   LMB -> engage manual control (freeze the automatic cinematic at its
+	//          current pose and steer the camera directly)
+	//   RMB -> resume the automatic cinematic (smooth glide back)
+	// While manual, WASD moves along the camera's own forward/right and
+	// R/F lift it. The old 3 s idle auto-resume is gone — RMB is explicit.
 	void LDACameraController::UpdateManual(float a_delta)
 	{
 		if (!active) return;
-		const bool w = Platform::IsKeyDown('W');
-		const bool s = Platform::IsKeyDown('S');
-		const bool a = Platform::IsKeyDown('A');
-		const bool d = Platform::IsKeyDown('D');
-		const bool up = Platform::IsKeyDown('R');
-		const bool down = Platform::IsKeyDown('F');
-		const bool any = w || s || a || d || up || down;
 
-		if (any) {
-			manual = true;
+		const bool lmb = Platform::IsKeyDown(VK_LBUTTON);
+		const bool rmb = Platform::IsKeyDown(VK_RBUTTON);
+		if (lmb && !lmbWasDown && !manualActive) {
+			manualActive = true;
 			returning = false;
-			idleTimer = 0.0f;
-			const RE::NiPoint3 fwd = lastForward;
-			const RE::NiPoint3 right = RE::NiPoint3{ 0.0f, 0.0f, 1.0f }.Cross(fwd);
+			resumeOffset = { 0.0f, 0.0f, 0.0f };
+			// Capture the pose currently on screen so the switch is seamless.
+			manualPos = lastPosePos;
+			manualFwd = lastForward;
+			if (manualFwd.Length() < 1e-4f) manualFwd = { 1.0f, 0.0f, 0.0f };
+			else manualFwd = manualFwd / manualFwd.Length();
+			spdlog::info("[VictoryEncore] manual camera engaged (LMB)");
+		}
+		if (rmb && !rmbWasDown && manualActive) {
+			manualActive = false;
+			returning = true;
+			// Start the glide from where the manual camera stands now.
+			resumeOffset = manualPos - lastPosePos;
+			spdlog::info("[VictoryEncore] automatic camera resumed (RMB)");
+		}
+		lmbWasDown = lmb;
+		rmbWasDown = rmb;
+
+		if (manualActive) {
+			const bool w = Platform::IsKeyDown('W');
+			const bool s = Platform::IsKeyDown('S');
+			const bool a = Platform::IsKeyDown('A');
+			const bool d = Platform::IsKeyDown('D');
+			const bool up = Platform::IsKeyDown('R');
+			const bool down = Platform::IsKeyDown('F');
+			const RE::NiPoint3 right = RE::NiPoint3{ 0.0f, 0.0f, 1.0f }.Cross(manualFwd);
 			RE::NiPoint3 dir{};
-			if (w) dir = dir + fwd;
-			if (s) dir = dir - fwd;
+			if (w) dir = dir + manualFwd;
+			if (s) dir = dir - manualFwd;
 			if (d) dir = dir + right;
 			if (a) dir = dir - right;
 			if (up) dir.z += 1.0f;
@@ -332,24 +360,15 @@ namespace VE
 			if (dir.Length() > 1e-4f) {
 				dir = dir / dir.Length();
 				constexpr float kManualSpeed = 260.0f; // units per second
-				manualOffset = manualOffset + dir * (kManualSpeed * a_delta);
+				manualPos = manualPos + dir * (kManualSpeed * a_delta);
 			}
 			return;
 		}
-		if (manual) {
-			idleTimer += a_delta;
-			if (idleTimer >= 3.0f) {
-				manual = false;
-				returning = true;
-				idleTimer = 0.0f;
-				spdlog::info("[VictoryEncore] manual camera idle 3s; resuming automatic camera");
-			}
-		}
 		if (returning) {
 			const float decay = std::exp(-a_delta * 4.0f);
-			manualOffset = manualOffset * decay;
-			if (manualOffset.Length() < 1.0f) {
-				manualOffset = { 0.0f, 0.0f, 0.0f };
+			resumeOffset = resumeOffset * decay;
+			if (resumeOffset.Length() < 1.0f) {
+				resumeOffset = { 0.0f, 0.0f, 0.0f };
 				returning = false;
 			}
 		}
@@ -404,21 +423,28 @@ namespace VE
 		RE::NiPoint3 forward{ 1.0f, 0.0f, 0.0f };
 		const float fov = track->fov;
 
-		std::array<float, 3> pos{};
-		std::array<float, 4> rot{};
-		if (track->Sample(a_musicTime, pos, rot)) {
-			// Authored relative to the dancer's capture rig root (Z-up, +Y forward).
-			const RE::NiPoint3 rel{ pos[0], pos[1], pos[2] + track->heightOffset };
-			worldPos = anchorPos + RotateZ(rel, anchorYaw + track->yawDegrees * kDegToRad);
-			forward = RotateZ(QuatRotate(rot, { 0.0f, 1.0f, 0.0f }),
-				anchorYaw + track->yawDegrees * kDegToRad);
+		if (manualActive) {
+			// Manual mode: the automatic cinematic is frozen; the camera is
+			// steered outright (UpdateManual already moved manualPos).
+			worldPos = manualPos;
+			forward = manualFwd;
+		} else {
+			std::array<float, 3> pos{};
+			std::array<float, 4> rot{};
+			if (track->Sample(a_musicTime, pos, rot)) {
+				// Authored relative to the dancer's capture rig root (Z-up, +Y forward).
+				const RE::NiPoint3 rel{ pos[0], pos[1], pos[2] + track->heightOffset };
+				worldPos = anchorPos + RotateZ(rel, anchorYaw + track->yawDegrees * kDegToRad);
+				forward = RotateZ(QuatRotate(rot, { 0.0f, 1.0f, 0.0f }),
+					anchorYaw + track->yawDegrees * kDegToRad);
+			}
+			if (forward.Length() > 1e-4f) {
+				forward = forward / forward.Length();
+			}
+			worldPos = worldPos + resumeOffset;
 		}
 
-		if (forward.Length() > 1e-4f) {
-			forward = forward / forward.Length();
-			lastForward = forward;
-		}
-		ApplyPose(worldPos + manualOffset, forward, fov);
+		ApplyPose(worldPos, forward, fov);
 	}
 
 	void LDACameraController::Stop()
@@ -428,10 +454,12 @@ namespace VE
 		track = nullptr;
 		dancer.reset();
 		active = false;
-		manual = false;
+		manualActive = false;
+		lmbWasDown = false;
+		rmbWasDown = false;
 		returning = false;
-		manualOffset = { 0.0f, 0.0f, 0.0f };
-		idleTimer = 0.0f;
+		manualPos = { 0.0f, 0.0f, 0.0f };
+		resumeOffset = { 0.0f, 0.0f, 0.0f };
 	}
 
 	// --- IdleCinematicCamera: independent module -------------------------------
@@ -455,22 +483,16 @@ namespace VE
 			return;
 		}
 
-		// Manual camera keys (WASD/R/F) interrupt the orbit as well; the
-		// controller owns the offset and the 3 s auto-resume.
+		// Mouse-driven mode gates: LMB engages manual control, RMB resumes
+		// the automatic cinematic. UpdateManual handles edges, WASD/R/F
+		// movement and the resume glide.
 		auto& controller = LDACameraController::Get();
 		controller.UpdateManual(a_delta);
 
-		// Any other player input hands the camera straight back to the vanilla
-		// idle camera until the player is idle again.
-		const bool input =
-			Platform::IsKeyDown(VK_LBUTTON) || Platform::IsKeyDown(VK_RBUTTON);
-		if (input) {
-			idleTimer = 0.0f;
-			if (orbiting) {
-				orbiting = false;
-				LDACameraController::Get().EndOwnership();
-				spdlog::info("[VictoryEncore] idle cinematic camera paused (player input)");
-			}
+		if (controller.IsManual()) {
+			// Manual mode: the controller owns the pose outright and the
+			// orbit is suspended until RMB.
+			controller.ApplyPose(controller.ManualPos(), controller.ManualFwd(), 70.0f);
 			return;
 		}
 
@@ -494,7 +516,8 @@ namespace VE
 		if (forward.Length() > 1e-4f) {
 			forward = forward / forward.Length();
 		}
-		controller.ApplyPose(worldPos + controller.ManualOffset(), forward, 70.0f);
+		// resumeOffset carries the smooth glide back from a manual session.
+		controller.ApplyPose(worldPos + controller.ResumeOffset(), forward, 70.0f);
 	}
 
 	void IdleCinematicCamera::Reset()
