@@ -11,7 +11,7 @@
 #include "MainPump.h"
 #include "ParticipantGuard.h"
 #include "Platform.h"
-#include "ReplayPlanner.h"
+#include "ScreenReplay.h"
 #include "SessionInputGate.h"
 #include "SMFMenu.h"
 #include "MusicCatalog.h"
@@ -39,23 +39,7 @@ namespace
 {
 	using namespace VE;
 
-	constexpr const char* kKillmoveTable = "Data\\SKSE\\Plugins\\VictoryEncore\\killmoves.txt";
-	constexpr const char* kKillmoveTableAlt = "..\\Data\\SKSE\\Plugins\\VictoryEncore\\killmoves.txt";
 	constexpr const char* kDanceResetEvent = "IdleForceDefaultState";
-	constexpr std::size_t kMaxCaptured = 64;
-
-	std::string Lower(std::string a_value)
-	{
-		std::transform(a_value.begin(), a_value.end(), a_value.begin(),
-			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-		return a_value;
-	}
-
-	bool StartsWith(const std::string& a_value, const char* a_prefix)
-	{
-		const std::string p(a_prefix);
-		return a_value.size() >= p.size() && a_value.compare(0, p.size(), p) == 0;
-	}
 
 	bool UnequipSlot(RE::Actor* a_actor, RE::TESBoundObject* a_object,
 		RE::ExtraDataList* a_extraData = nullptr)
@@ -142,32 +126,6 @@ namespace
 
 namespace VE
 {
-	class AnimEventSink final : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
-	{
-	public:
-		explicit AnimEventSink(RE::Actor* a_owner) : ownerFormID(a_owner ? a_owner->GetFormID() : 0) {}
-
-		RE::BSEventNotifyControl ProcessEvent(const RE::BSAnimationGraphEvent* a_event,
-			RE::BSTEventSource<RE::BSAnimationGraphEvent>*) override
-		{
-			if (!a_event) return RE::BSEventNotifyControl::kContinue;
-			RE::Actor* actor = nullptr;
-			if (a_event->holder) {
-				if (auto* ref = const_cast<RE::TESObjectREFR*>(a_event->holder)) {
-					actor = ref->As<RE::Actor>();
-				}
-			}
-			// BSAnimationGraphEvent::holder is frequently null on graph
-			// events; fall back to the actor this sink was attached to.
-			if (!actor) actor = RE::TESForm::LookupByID<RE::Actor>(ownerFormID);
-			if (actor) Showcase::Get().RecordAction(a_event->tag.c_str(), actor);
-			return RE::BSEventNotifyControl::kContinue;
-		}
-
-	private:
-		RE::FormID ownerFormID{ 0 };
-	};
-
 	class DeathEventSink final : public RE::BSTEventSink<RE::TESDeathEvent>
 	{
 	public:
@@ -257,19 +215,6 @@ namespace VE
 		return {};
 	}
 
-	void Showcase::LoadKillmoveTable()
-	{
-		knownKillmoves.clear();
-		std::ifstream f(kKillmoveTable);
-		if (!f.is_open()) f.open(kKillmoveTableAlt);
-		std::string line;
-		while (std::getline(f, line)) {
-			if (!line.empty() && line.back() == '\r') line.pop_back();
-			if (!line.empty()) knownKillmoves.insert(Lower(line));
-		}
-		spdlog::info("[VictoryEncore] killmove event table: {} entries", knownKillmoves.size());
-	}
-
 	bool ShowcasePlayerKillIntercept(RE::Actor* a_player, RE::Actor* a_attacker)
 	{
 		return Showcase::Get().NotifyPlayerDefeated(a_player, a_attacker);
@@ -298,7 +243,6 @@ namespace VE
 	void Showcase::Initialize()
 	{
 		Settings::Get().Load();
-		LoadKillmoveTable();
 		LDACatalog::Get().Load(Settings::Get().ldaRoot);
 		GoroshiCatalog::Get().Load();
 		ResolveForms();
@@ -388,221 +332,16 @@ namespace VE
 		combatEndTimer = 0.0f;
 		lastPartyKillTime = -100.0f;
 		roster.clear();
-		captured.clear();
-		recentActions.clear();
-		lastVictim.reset();
 		lastFollowerKiller.reset();
 		lastPartyKiller.reset();
 		lastAllyCombatant.reset();
 		killCount = 0;
-		plan.clear();
-		segmentTimes.clear();
-		planIndex = 0;
 		lastDanceToken = 0;
 	}
 
-	bool Showcase::IsKillmoveEvent(const char* a_event) const
-	{
-		if (!a_event || !*a_event) return false;
-		const std::string low = Lower(a_event);
-		if (!knownKillmoves.contains(low)) return false;
-		return low.find("killmove") != std::string::npos ||
-		       low.find("killingblow") != std::string::npos ||
-		       low.find("decapitat") != std::string::npos;
-	}
-
-	bool Showcase::IsNormalAttackEvent(const char* a_event) const
-	{
-		if (!a_event || !*a_event) return false;
-		const std::string low = Lower(a_event);
-		// Match any attack-related animation graph event, not just a fixed
-		// list of vanilla prefixes: combat mods (OAR/CGO/etc.) emit names
-		// like "Attack", "Swing", "PowerAttack", "2HMAttack", "Cast", etc.
-		// Missed events left `recentActions` / `captured` empty and silently
-		// disabled the intro kill replay.
-		// Attack end/release events (attackStop, AttackRelease, ...) are not
-		// a replayable swing: keep only the start / strike events.
-		if (low.find("stop") != std::string::npos ||
-			low.find("release") != std::string::npos ||
-			low.find("end") != std::string::npos ||
-			low.find("exit") != std::string::npos) {
-			return false;
-		}
-		static const char* kTokens[] = {
-			"attack", "swing", "melee", "slash", "thrust", "bash",
-			"cast", "spell", "bow", "crossbow", "kill", "finisher", "strike"
-		};
-		for (const char* t : kTokens) {
-			if (low.find(t) != std::string::npos) return true;
-		}
-		return false;
-	}
-
-	bool Showcase::ShouldCaptureFrom(RE::Actor* a_actor) const
-	{
-		if (!a_actor) return false;
-		const auto& cfg = Settings::Get();
-		if (a_actor == RE::PlayerCharacter::GetSingleton()) return cfg.playerVictory;
-		if (a_actor->IsPlayerTeammate()) return cfg.followerVictory || cfg.npcVictory;
-		if (cfg.npcVictory && lastAllyCombatant.get() == a_actor) return true;
-		// Never capture enemy actions: only winner-side actions are replayed.
-		return false;
-	}
-
-	// Which actors qualify as a showcase winner under the current settings:
-	// the player (PlayerVictory on), party followers (FollowerVictory or
-	// NpcVictory on) and allied NPCs / an NPC winner killing the player
-	// (NpcVictory on).
-	bool Showcase::IsEnabledWinner(RE::Actor* a_actor) const
-	{
-		if (!a_actor) return false;
-		const auto& cfg = Settings::Get();
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (a_actor == player) return cfg.playerVictory;
-		if (a_actor->IsPlayerTeammate()) return cfg.followerVictory || cfg.npcVictory;
-		return cfg.npcVictory;
-	}
-
-	void Showcase::EnsureSink(RE::Actor* a_actor)
-	{
-		if (!a_actor || sinks.contains(a_actor)) return;
-		auto* animSink = new AnimEventSink(a_actor);
-		if (a_actor->AddAnimationGraphEventSink(animSink)) {
-			sinks.emplace(a_actor, animSink);
-		} else {
-			delete animSink;
-		}
-	}
-
-	void Showcase::RecordAction(const char* a_event, RE::Actor* a_performer)
-	{
-		if (!a_event || !*a_event || !a_performer || phase != Phase::kIdle || previewMode) return;
-		const auto& cfg = Settings::Get();
-		if (!cfg.playerVictory && !cfg.followerVictory && !cfg.npcVictory) return;
-		const bool finisher = IsKillmoveEvent(a_event);
-		const bool attack = !finisher && IsNormalAttackEvent(a_event);
-		if (!finisher && !attack) return;
-		const std::string name(a_event);
-		constexpr float kRecentWindow = 5.0f;
-		// Keep only the latest action per actor; kills are bound to whichever
-		// event the winner just performed (killmove first, else the blow).
-		// A freshly captured killmove is never overwritten by the ordinary
-		// swing events that follow inside the same kill animation.
-		recentActions.erase(std::remove_if(recentActions.begin(), recentActions.end(),
-			[&](const CapturedAction& c) {
-				const bool sameActor = c.holder.get() == a_performer;
-				const bool keepFreshFinisher = sameActor && c.finisher && !finisher &&
-					(clock - c.timestamp) < 1.5f;
-				if (sameActor) return !keepFreshFinisher;
-				return (clock - c.timestamp) > kRecentWindow;
-			}),
-			recentActions.end());
-		if (recentActions.size() >= 32) recentActions.erase(recentActions.begin());
-		CapturedAction recent;
-		recent.event = name;
-		recent.finisher = finisher;
-		recent.timestamp = clock;
-		recent.holder = RE::NiPointer<RE::Actor>{ a_performer };
-		recent.performer = RE::NiPointer<RE::Actor>{ a_performer };
-		recentActions.push_back(recent);
-
-		if (!ShouldCaptureFrom(a_performer)) return;
-		if (!captured.empty() && captured.back().event == name &&
-			captured.back().performer.get() == a_performer) {
-			return;
-		}
-		CapturedAction item = recent;
-		if (finisher && a_performer->IsDead()) {
-			if (auto* killer = a_performer->GetKiller()) {
-				item.performer = RE::NiPointer<RE::Actor>{ killer };
-			}
-		}
-		if (captured.size() >= kMaxCaptured) captured.erase(captured.begin());
-		captured.push_back(std::move(item));
-		if (a_performer->IsPlayerTeammate()) {
-			lastFollowerKiller = RE::NiPointer<RE::Actor>{ a_performer };
-		}
-		static float g_lastCaptureLog{ -100.0f };
-		static int g_captureLogCount{ 0 };
-		if (g_captureLogCount < 5 || clock - g_lastCaptureLog >= 5.0f) {
-			++g_captureLogCount;
-			g_lastCaptureLog = clock;
-			spdlog::info("[VictoryEncore] captured {}: '{}' from '{}' (total {})",
-				finisher ? "finisher" : "attack", name, a_performer->GetName(), captured.size());
-		}
-		spdlog::debug("[VictoryEncore] captured {}: {} ({})",
-			finisher ? "finisher" : "attack", name, a_performer->GetName());
-	}
-
-	// Called for every actor death. A kill by an enabled winner becomes the
-	// kill-replay material: the exact killing animation that winner performed
-	// (killmove finisher when captured, otherwise their last attack).
-	void Showcase::NotifyWinnerKill(RE::Actor* a_killer, RE::Actor* a_victim)
-	{
-		if (!a_killer || !a_victim || a_killer == a_victim) return;
-		if (phase != Phase::kIdle || previewMode) return;
-		if (!IsEnabledWinner(a_killer)) return;
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (player) {
-			// Hostile NPC winners only count when they actually killed the
-			// player (NPC showcase); random enemy-vs-enemy kills are ignored.
-			if (a_killer->IsHostileToActor(player) && a_victim != player) return;
-			// Ignore kills from unrelated fights far away from the player.
-			const float radius = Settings::Get().enemySearchRadius;
-			if (a_killer->GetPosition().GetSquaredDistance(player->GetPosition()) >
-				radius * radius) {
-				return;
-			}
-		}
-		const auto window = 8.0f;
-		const CapturedAction* finisher = nullptr;
-		const CapturedAction* latest = nullptr;
-		for (const auto& c : recentActions) {
-			if (c.holder.get() != a_killer) continue;
-			if ((clock - c.timestamp) > window) continue;
-			if (c.finisher) {
-				if (!finisher || c.timestamp > finisher->timestamp) finisher = &c;
-			}
-			if (!latest || c.timestamp > latest->timestamp) latest = &c;
-		}
-		const CapturedAction* best = finisher ? finisher : latest;
-		CapturedAction item;
-		if (best) {
-			item.event = best->event;
-			item.finisher = best->finisher;
-		} else {
-			// No graph event was captured for this killer (e.g. a scripted
-			// kill or a combat mod that emits no vanilla Attack* tag). Queue
-			// the vanilla attack start so the intro still shows the winner
-			// striking instead of skipping the replay entirely.
-			item.event = "attackStart";
-			item.finisher = false;
-			spdlog::info("[VictoryEncore] winner kill by '{}' on '{}': no attack event "
-			             "captured; using generic '{}' replay",
-				a_killer->GetName(), a_victim->GetName(), item.event);
-		}
-		item.kill = true;
-		item.timestamp = clock;
-		item.holder = RE::NiPointer<RE::Actor>{ a_killer };
-		item.performer = RE::NiPointer<RE::Actor>{ a_killer };
-		item.victim = RE::NiPointer<RE::Actor>{ a_victim };
-		// Replacing an equal trailing entry avoids duplicate replays when the
-		// same killmove kills several enemies in one swing.
-		spdlog::info("[VictoryEncore] winner kill recorded: winner='{}' victim='{}' event='{}'{}",
-			a_killer->GetName(), a_victim->GetName(), item.event,
-			item.finisher ? " (killmove)" : "");
-		if (!captured.empty() && captured.back().kill &&
-			captured.back().event == item.event &&
-			captured.back().performer.get() == a_killer &&
-			(clock - captured.back().timestamp) < 0.75f) {
-			captured.back().timestamp = clock;
-			captured.back().victim = item.victim;
-		} else {
-			if (captured.size() >= kMaxCaptured) captured.erase(captured.begin());
-			captured.push_back(std::move(item));
-		}
-	}
-
+	// Called for every actor death. The kill count below feeds the intro
+	// replay caption; the actual footage comes from the screen-space ring
+	// buffer (ScreenReplay), which continuously records the last seconds.
 	void Showcase::NotifyDeathFallback(RE::Actor* a_dying, RE::Actor* a_killer)
 	{
 		if (!a_dying || !a_killer || a_dying == a_killer) return;
@@ -617,7 +356,6 @@ namespace VE
 			a_dying->IsHostileToActor(player) ||
 			a_killer->IsHostileToActor(a_dying);
 		if (!combatRelated) return;
-		NotifyWinnerKill(a_killer, a_dying);
 		if (a_killer == player || a_killer->IsPlayerTeammate()) {
 			// Mirror NotifyPartyKill's bookkeeping without touching killCount
 			// (the corpse scan owns that tally, so no double counting).
@@ -627,8 +365,8 @@ namespace VE
 			combatEndTimer = 0.0f;
 			if (a_killer == player) ++playerKills;
 			else ++followerKills[a_killer->GetFormID()];
-			spdlog::info("[VictoryEncore] death attributed: killer='{}' victim='{}' captured={}",
-				a_killer->GetName(), a_dying->GetName(), captured.size());
+			spdlog::info("[VictoryEncore] death attributed: killer='{}' victim='{}'",
+				a_killer->GetName(), a_dying->GetName());
 		}
 	}
 
@@ -768,8 +506,6 @@ namespace VE
 	void Showcase::BeginEncounter(RE::Actor* a_actor)
 	{
 		if (!a_actor) return;
-		captured.clear();
-		recentActions.clear();
 		roster.clear();
 		killCount = 0;
 		rosterPeak = 0;
@@ -779,7 +515,6 @@ namespace VE
 		followerKills.clear();
 		followerDamage.clear();
 		processedDeaths.clear();
-		lastVictim.reset();
 		playerEngaged = false;
 		engagedFollowers.clear();
 		engagedAllies.clear();
@@ -803,7 +538,6 @@ namespace VE
 				}
 				if (!hostileToParty) continue;
 				roster.push_back(std::move(ptr));
-				EnsureSink(actor);
 			}
 		}
 		rosterPeak = static_cast<int>(roster.size());
@@ -839,7 +573,6 @@ namespace VE
 					spdlog::info("[VictoryEncore] powerful unit defeated: '{}' (level {})",
 						actor->GetName(), actor->GetLevel());
 				}
-				lastVictim = *it;
 				it = roster.erase(it);
 				continue;
 			}
@@ -849,66 +582,6 @@ namespace VE
 				continue;
 			}
 			++it;
-		}
-	}
-
-	void Showcase::BuildMontagePlan(float a_introLength)
-	{
-		const auto& cfg = Settings::Get();
-		plan.clear();
-		segmentTimes.clear();
-		if (a_introLength <= 0.01f || captured.empty()) {
-			spdlog::info("[VictoryEncore] no captured kill action; intro will play no replay");
-			return;
-		}
-		// Replay content = the enabled winner's kill animations only:
-		//   1. kill-bound entries (winner's exact killing move / blow)
-		//   2. killmove finishers if no kill was bound
-		//   3. the lead winner's own captured actions as last resort
-		std::vector<CapturedAction> source;
-		for (const auto& c : captured) {
-			if (c.kill) source.push_back(c);
-		}
-		if (source.empty()) {
-			for (const auto& c : captured) {
-				if (c.finisher) source.push_back(c);
-			}
-		}
-		if (source.empty()) {
-			for (const auto& c : captured) {
-				if (c.performer.get() == winner.get()) source.push_back(c);
-			}
-		}
-		// Last resort: any captured action performed by an enabled winner
-		// (teammates / allied NPCs). A party-side kill animation is always
-		// better than an intro without a replay.
-		if (source.empty()) {
-			for (const auto& c : captured) {
-				if (IsEnabledWinner(c.performer.get())) source.push_back(c);
-			}
-		}
-		if (source.empty()) {
-			spdlog::info("[VictoryEncore] no winner kill animation captured; intro stays on the dance");
-			return;
-		}
-		const auto scheduled = PlanIntroReplay(source, a_introLength,
-			cfg.finisherPriority, [](const CapturedAction& a) { return a.finisher || a.kill; });
-		plan.reserve(scheduled.actions.size());
-		for (const auto& item : scheduled.actions) {
-			plan.push_back(source[item.sourceIndex]);
-		}
-		segmentTimes = scheduled.startTimes;
-		const std::size_t killCountPlan = std::count_if(source.begin(), source.end(),
-			[](const CapturedAction& a) { return a.kill; });
-		const std::size_t finisherCount = std::count_if(source.begin(), source.end(),
-			[](const CapturedAction& a) { return a.finisher; });
-		spdlog::info("[VictoryEncore] intro replay plan: intro={:.2f}s / {} segments, "
-		             "winnerKills={} finishers={}",
-			a_introLength, plan.size(), killCountPlan, finisherCount);
-		for (const auto& item : plan) {
-			spdlog::debug("[VictoryEncore] replay entry: winner='{}' event='{}' finisher={} kill={}",
-				item.performer.get() ? item.performer.get()->GetName() : "?",
-				item.event, item.finisher, item.kill);
 		}
 	}
 
@@ -984,13 +657,12 @@ namespace VE
 		RestoreCamera();
 		winner = RE::NiPointer<RE::Actor>{ lead };
 		npcMode = a_npcMode;
-		BuildMontagePlan(introEnd);
-		planIndex = 0;
 		musicTimer = 0.0f;
 		lastMusicPos = 0.0f;
-		// Phase boundary: [0, introEnd) is the intro (kill replay only, no
-		// OAR dance idle yet); [introEnd, songDuration) is the main song.
-		phase = (introEnd > 0.01f && !plan.empty()) ? Phase::kIntro : Phase::kDance;
+		// Phase boundary: [0, introEnd) is the intro (kill replay overlay on
+		// the dark stage while the dancers already dance); [introEnd,
+		// songDuration) is the main song.
+		phase = introEnd > 0.01f ? Phase::kIntro : Phase::kDance;
 		phaseTime = 0.0f;
 
 		// 1-10 person formation: winners + configured dance partners are the
@@ -1116,29 +788,36 @@ namespace VE
 				}
 				if (intro > 0.01f) {
 					introEnd = FinalizeIntro(intro, songDuration);
-					BuildMontagePlan(introEnd);
-					planIndex = 0;
-					phase = (introEnd > 0.01f && !plan.empty()) ? Phase::kIntro : Phase::kDance;
-					spdlog::info("[VictoryEncore] custom track intro: {:.2f}s; replay plan rebuilt", introEnd);
+					phase = introEnd > 0.01f ? Phase::kIntro : Phase::kDance;
+					spdlog::info("[VictoryEncore] custom track intro: {:.2f}s", introEnd);
 				}
 			}
 		}
 		// The choreography starts together with the music: dancers begin the
-		// OAR dance idle during the intro while the captured kill replays are
-		// fired on top of it at their scheduled times.
+		// OAR dance idle during the intro. The screen-space replay records
+		// while the kill happens (always-on ring buffer) and freezes its last
+		// seconds as the intro clip; the dark overlay plays on top of the
+		// still-running game, so the dancers keep dancing under it.
 		ApplyStageOptions();
 		BeginDanceStage();
+		if (phase == Phase::kIntro && ScreenReplay::Available()) {
+			ScreenReplay::BeginIntroReplay(introEnd);
+			spdlog::info("[VictoryEncore] intro screen replay: clip length {:.2f}s over {}s intro (available=1)",
+				ScreenReplay::ClipSeconds(), introEnd);
+		} else if (phase == Phase::kIntro) {
+			spdlog::warn("[VictoryEncore] intro screen replay requested but the D3D11 overlay is unavailable");
+		}
 		// Now-playing HUD: dance song title, or "Default Music" when
 		// VictoryEncore's custom/default music replaces the dance track.
 		SMFMenu::SetNowPlaying(customMusic ? I18n::T(I18n::Str::DefaultMusic) : song->title.c_str());
 
 		spdlog::info("[VictoryEncore] SHOWCASE START: winners={} lead='{}' npcMode={} kills={} "
 		             "song='{}' token={} mode={} phase={} intro=[0.00,{:.2f})s duration={:.2f}s "
-		             "segments={} dancers={} facial={} cameraTrack={} customMusic={}",
+		             "replay=screen dancers={} facial={} cameraTrack={} customMusic={}",
 			a_winners.size(), lead->GetName(), npcMode, killCount, song->title, song->token,
 			classic ? "FNIS" : "LDA:R",
 			phase == Phase::kIntro ? "INTRO" : "DANCE",
-			introEnd, songDuration, plan.size(), stagePerformers.size(),
+			introEnd, songDuration, stagePerformers.size(),
 			currentFacialTrack.Valid(), currentCameraTrack.Valid(), customMusic);
 	}
 
@@ -1174,10 +853,8 @@ namespace VE
 			}
 		}
 		player->SetLifeState(RE::ACTOR_LIFE_STATE::kAlive);
-		EnsureSink(a_attacker);
 		spdlog::info("[VictoryEncore] player defeat intercepted: killer='{}' "
 		             "(NPC victory showcase)", a_attacker->GetName());
-		NotifyWinnerKill(a_attacker, player);
 		StartNPCShowcase(a_attacker);
 		return true;
 	}
@@ -1261,6 +938,8 @@ namespace VE
 			}
 			stageAnchorTimer = kStageAnchorSeconds;
 			stageLightingState = -1;
+			stageLightPasses = 0;
+			stageLightTimer = 0.0f;
 		} else {
 			centerActor->SetPosition(cCenter, true);
 			centerActor->SetRotationZ(cYaw);
@@ -1330,9 +1009,13 @@ namespace VE
 		MoveRefTo(a_actor, stageCell, nullptr, a_pos, RE::NiPoint3{ 0.0f, 0.0f, a_yaw });
 	}
 
-	void Showcase::ApplyStageLighting(bool a_lit)
+	// Lights / decor / FX currently present in the stage cell's runtime
+	// reference set. NOTE: references stream in after the cell attaches, so a
+	// single pass only ever sees a handful of them (7 of ~135 in practice);
+	// EnsureStageLighting therefore repeats these passes for a few seconds.
+	int Showcase::ApplyStageLighting(bool a_lit)
 	{
-		if (!stageCell) return;
+		if (!stageCell) return 0;
 		int decor = 0;
 		int triggers = 0;
 		int changed = 0;
@@ -1361,30 +1044,46 @@ namespace VE
 			}
 			return RE::BSContainer::ForEachResult::kContinue;
 		});
-		spdlog::info("[VictoryEncore] stage lighting -> {} (decorRefs={} triggerRefs={} changed={})",
-			a_lit ? "LIT" : "DARK", decor, triggers, changed);
+		spdlog::info("[VictoryEncore] stage lighting -> {} (decorRefs={} triggerRefs={} changed={} pass={})",
+			a_lit ? "LIT" : "DARK", decor, triggers, changed, stageLightPasses);
+		return decor + triggers;
 	}
 
 	// Applies the requested lighting once the stage cell is actually loaded
-	// (the teleport loads it asynchronously) and de-duplicates per state.
+	// (the teleport loads it asynchronously) and re-runs the pass every 0.25 s
+	// for a few seconds so references that finish streaming in later are
+	// switched too. De-duplicates the "already settled" state in between.
 	void Showcase::EnsureStageLighting(bool a_lit)
 	{
 		if (!stageCell) return;
 		const int want = a_lit ? 1 : 0;
-		if (stageLightingState == want) return;
+		if (stageLightingState != want) {
+			stageLightingState = want;
+			stageLightPasses = 0;
+			stageLightTimer = 0.0f;
+		}
+		constexpr int kMaxLightPasses = 24;
+		if (stageLightPasses >= kMaxLightPasses) return;
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		if (!player || player->GetParentCell() != stageCell) return;
 		if (!stageCell->IsAttached()) return;
+		if (clock < stageLightTimer) return;
+		stageLightTimer = clock + 0.25f;
+		++stageLightPasses;
 		ApplyStageLighting(a_lit);
-		stageLightingState = want;
 	}
 
 	void Showcase::UpdateStageAnchors(float a_delta)
 	{
 		if (stageAnchors.empty()) return;
 		if (stageAnchorTimer > 0.0f) stageAnchorTimer -= a_delta;
-		const bool pin = stageAnchorTimer > 0.0f;
-		if (!pin) {
+		// Pin every dancer to its stage mark for the whole performance: the
+		// authored dance clips carry root motion, so without the pin the
+		// dancer slowly travels off its mark (and off the stage) while the
+		// camera (anchored to the dancer) follows, which also breaks the
+		// authored framing relative to the stage.
+		const bool performing = phase != Phase::kIdle || previewMode;
+		if (!performing) {
 			stageAnchors.clear();
 			return;
 		}
@@ -1826,39 +1525,9 @@ namespace VE
 		}
 	}
 
-	void Showcase::TriggerSegment(std::size_t a_index)
-	{
-		if (a_index >= plan.size()) return;
-		const auto& item = plan[a_index];
-		// Replay content = the winner's own kill animation: the entry's
-		// performer is the enabled winner (player or NPC) who made the kill,
-		// even when that winner also stands at C as a dancer.
-		RE::Actor* target = nullptr;
-		if (auto* p = item.performer.get(); p && !p->IsDead()) target = p;
-		if (!target) {
-			if (auto* h = item.holder.get(); h && !h->IsDead()) target = h;
-		}
-		if (!target && !npcMode && Settings::Get().useCorpseTarget) {
-			if (auto* v = lastVictim.get(); v && !v->IsDead()) target = v;
-		}
-		if (!target) target = winner.get();
-		if (!target) {
-			spdlog::debug("[VictoryEncore] replay segment {}/{} skipped: no live winner",
-				a_index + 1, plan.size());
-			return;
-		}
-		// Plays in the current view: the camera stays where it is (no
-		// follow/refocus), the winner plays their killing animation.
-		target->NotifyAnimationGraph(RE::BSFixedString(item.event.c_str()));
-		spdlog::info("[VictoryEncore] intro replay segment {}/{} at {:.2f}s: {}{} on killer '{}'{}",
-			a_index + 1, plan.size(), musicTimer,
-			item.kill ? "[kill] " : item.finisher ? "[finisher] " : "[attack] ",
-			item.event, target->GetName(),
-			item.victim.get() ? item.victim.get()->GetName() : "");
-	}
-
 	void Showcase::StartFadeOut()
 	{
+		ScreenReplay::EndIntroReplay();
 		phase = Phase::kFadeOut;
 		phaseTime = 0.0f;
 		StopMusic();
@@ -1872,14 +1541,12 @@ namespace VE
 
 	void Showcase::Abort()
 	{
+		ScreenReplay::EndIntroReplay();
 		StopMusic();
 		ClearDance();
 		ClearStagePerformers();
 		RestoreCamera();
 		phase = Phase::kIdle;
-		plan.clear();
-		segmentTimes.clear();
-		planIndex = 0;
 		winner.reset();
 		npcMode = false;
 		// Clear pending encounter state so the next battle can arm cleanly.
@@ -1948,17 +1615,9 @@ namespace VE
 		// Showcase camera: locked to the song track around the dancer.
 		LDACameraController::Get().Update(a_delta, musicTimer);
 
-		// Strictly inside [0, introEnd): fire every scheduled enemy-kill
-		// replay whose start time has been reached.
-		if (segmentTimes.size() == plan.size()) {
-			while (planIndex < plan.size() && musicTimer >= segmentTimes[planIndex]) {
-				// Let the showcase-start stage transition (teleport/unequip)
-				// settle before the first replay event fires.
-				if (planIndex == 0 && musicTimer < 0.35f) break;
-				TriggerSegment(planIndex);
-				++planIndex;
-			}
-		}
+		// Screen-space replay overlay: advance the playhead in sync with the
+		// music clock.
+		ScreenReplay::SetIntroTime(musicTimer);
 
 		unequipCheckTimer += a_delta;
 		if (unequipCheckTimer >= 1.0f) {
@@ -1979,11 +1638,9 @@ namespace VE
 	{
 		spdlog::info("[VictoryEncore] INTRO -> MAIN SONG at {:.2f}s (window was [0.00,{:.2f})s): "
 		             "enemy kill replay off, starting dance", musicTimer, introEnd);
+		ScreenReplay::EndIntroReplay();
 		phase = Phase::kDance;
 		phaseTime = 0.0f;
-		plan.clear();
-		segmentTimes.clear();
-		planIndex = 0;
 		// Main song: lights back on, dancers lit by the stage lights. The
 		// dance is already running since the first beat of the intro, so the
 		// choreography stays in sync with the song clock.
@@ -2099,11 +1756,7 @@ namespace VE
 		currentGoroshi = gs;
 		songDuration = song->duration;
 		lastDanceToken = a_token;
-		// Preview is purely for watching the dance: no intro kill replay,
-		// no montage plan; music and dance start together and run through.
-		plan.clear();
-		segmentTimes.clear();
-		planIndex = 0;
+		// Preview is purely for watching the dance: no intro kill replay.
 		introEnd = 0.0f;
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
@@ -2133,9 +1786,7 @@ namespace VE
 		if (!previewMode) return;
 		previewMode = false;
 		previewToken = 0;
-		plan.clear();
-		segmentTimes.clear();
-		planIndex = 0;
+		ScreenReplay::EndIntroReplay();
 		StopMusic();
 		ClearDance();
 		ClearStagePerformers();
@@ -2201,6 +1852,11 @@ namespace VE
 		if (performanceActive) {
 			if (!menuOpen) pendingPreviewRequest.store(0, std::memory_order_release);
 			ParticipantGuard::Get().Enforce();
+			// Keep every player input handler disabled for the whole show so
+			// third-party sinks that bypass PlayerControls (TK Dodge reads the
+			// handlers' inputEventHandlingEnabled flags) cannot interrupt the
+			// dance.
+			SessionInputGate::Get().Enforce();
 		}
 
 		clock += a_delta;
@@ -2238,10 +1894,8 @@ namespace VE
 		const auto& cfg = Settings::Get();
 		if (!cfg.playerVictory && !cfg.followerVictory && !cfg.npcVictory) return;
 
-		// Attack/kill animation capture sinks: attach lazily now that the
-		// player and its animation graph really exist (at plugin load the
-		// player singleton is not available yet).
-		EnsureSink(player);
+		// Attack animation capture sinks were removed: the intro replay is a
+		// screen-space recording of the last seconds before the encore.
 		const auto followers = CollectFollowers();
 		bool followerInCombat = false;
 		for (const auto& handle : followers) {
@@ -2305,7 +1959,6 @@ namespace VE
 					!target->IsHostileToActor(player) && !target->IsDead()) {
 					lastAllyCombatant = RE::NiPointer<RE::Actor>{ target };
 					engagedAllies.insert(target);
-					EnsureSink(target);
 					npcPartyInCombat = true;
 				}
 			}
@@ -2349,9 +2002,6 @@ namespace VE
 				if (auto* f = handle.get(); f && (f->IsInCombat() || partyTargetsHostile(f)) &&
 					f->IsPlayerTeammate()) {
 					engagedFollowers.insert(f);
-					// Followers can win the encore too: capture their attack /
-					// killmove events so their kill animation can be replayed.
-					EnsureSink(f);
 				}
 			}
 		} else if (victoryArmed) {

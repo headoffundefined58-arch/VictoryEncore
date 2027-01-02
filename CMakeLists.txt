@@ -44,13 +44,14 @@ set(SOURCES
 	src/Showcase.cpp
 	src/MainPump.cpp
 	src/Hooks.cpp
+	src/ScreenReplay.cpp
 )
 
 add_library(${PROJECT_NAME} SHARED ${SOURCES})
 target_include_directories(${PROJECT_NAME} PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/external")
-target_link_libraries(${PROJECT_NAME} PRIVATE CommonLibSSE::CommonLibSSE)
+target_link_libraries(${PROJECT_NAME} PRIVATE CommonLibSSE::CommonLibSSE d3d11 dxgi d3dcompiler)
 target_precompile_headers(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/PCH.h")
 
 set_target_properties(${PROJECT_NAME} PROPERTIES

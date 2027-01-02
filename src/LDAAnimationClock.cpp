@@ -169,7 +169,7 @@ namespace
 		if (p.epoch != g_epoch.load(std::memory_order_acquire)) return false;
 		auto it = g_clips.find(a_clip);
 		if (it == g_clips.end()) {
-			if (g_clips.size() >= 32) return false;
+			if (g_clips.size() >= 256) return false;
 			auto mode = std::uint8_t{};
 			std::memcpy(&mode, static_cast<const std::byte*>(static_cast<const void*>(a_clip)) + kOffMode, 1);
 			SavedClip saved;

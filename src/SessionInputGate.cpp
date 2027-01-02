@@ -3,8 +3,11 @@
 #include "SessionInputGate.h"
 #include "Platform.h"
 
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <mutex>
+#include <vector>
 #include <windows.h>
 
 namespace
@@ -21,6 +24,79 @@ namespace
 	std::atomic<bool> g_installed{ false };
 	std::atomic<bool> g_owned{ false };
 	PlayerInputFn g_original{ nullptr };
+
+	// Original inputEventHandlingEnabled states captured when ownership was
+	// acquired, restored when ownership is released.
+	struct SavedHandler
+	{
+		RE::PlayerInputHandler* ptr{ nullptr };
+		bool                    wasEnabled{ false };
+	};
+	std::mutex                g_handlerLock;
+	std::vector<SavedHandler> g_saved;
+
+	void CollectHandlers(std::vector<RE::PlayerInputHandler*>& a_out)
+	{
+		a_out.clear();
+		auto* pc = RE::PlayerControls::GetSingleton();
+		if (!pc) return;
+		auto add = [&](RE::PlayerInputHandler* h) {
+			if (!h) return;
+			if (std::find(a_out.begin(), a_out.end(), h) == a_out.end()) a_out.push_back(h);
+		};
+		for (auto* h : pc->handlers) add(h);
+		add(reinterpret_cast<RE::PlayerInputHandler*>(pc->movementHandler));
+		add(reinterpret_cast<RE::PlayerInputHandler*>(pc->attackBlockHandler));
+		add(reinterpret_cast<RE::PlayerInputHandler*>(pc->lookHandler));
+		add(reinterpret_cast<RE::PlayerInputHandler*>(pc->sprintHandler));
+		add(reinterpret_cast<RE::PlayerInputHandler*>(pc->readyWeaponHandler));
+		add(reinterpret_cast<RE::PlayerInputHandler*>(pc->activateHandler));
+		add(reinterpret_cast<RE::PlayerInputHandler*>(pc->jumpHandler));
+		add(reinterpret_cast<RE::PlayerInputHandler*>(pc->shoutHandler));
+		add(reinterpret_cast<RE::PlayerInputHandler*>(pc->runHandler));
+		add(reinterpret_cast<RE::PlayerInputHandler*>(pc->sneakHandler));
+		add(reinterpret_cast<RE::PlayerInputHandler*>(pc->togglePOVHandler));
+	}
+
+	void DisableHandlers()
+	{
+		std::vector<RE::PlayerInputHandler*> handlers;
+		CollectHandlers(handlers);
+		int changed = 0;
+		{
+		std::scoped_lock lock(g_handlerLock);
+		for (auto* h : handlers) {
+			const bool enabled = h->IsInputEventHandlingEnabled();
+			const bool known = std::any_of(g_saved.begin(), g_saved.end(),
+				[h](const SavedHandler& s) { return s.ptr == h; });
+			if (!known) {
+				g_saved.push_back(SavedHandler{ h, enabled });
+			}
+			if (enabled) {
+				h->SetInputEventHandlingEnabled(false);
+				++changed;
+			}
+		}
+		}
+		spdlog::info("[VictoryEncore] input handlers disabled for showcase (handlers={} changed={})",
+			handlers.size(), changed);
+	}
+
+	void RestoreHandlers()
+	{
+		std::vector<RE::PlayerInputHandler*> handlers;
+		CollectHandlers(handlers);
+		std::scoped_lock lock(g_handlerLock);
+		for (auto* h : handlers) {
+			for (const auto& s : g_saved) {
+				if (s.ptr == h) {
+					h->SetInputEventHandlingEnabled(s.wasEnabled);
+					break;
+				}
+			}
+		}
+		g_saved.clear();
+	}
 
 	bool Executable(std::uintptr_t a_address) noexcept
 	{
@@ -107,11 +183,32 @@ namespace VE
 
 	void SessionInputGate::SetOwned(bool a_owned) noexcept
 	{
-		g_owned.store(a_owned, std::memory_order_release);
+		const bool was = g_owned.exchange(a_owned, std::memory_order_acq_rel);
+		if (a_owned && !was) {
+			try {
+				DisableHandlers();
+			} catch (...) {
+			}
+		} else if (!a_owned && was) {
+			try {
+				RestoreHandlers();
+			} catch (...) {
+			}
+		}
 	}
 
 	bool SessionInputGate::Owned() const noexcept
 	{
 		return g_owned.load(std::memory_order_acquire);
+	}
+
+	void SessionInputGate::Enforce() noexcept
+	{
+		if (!g_owned.load(std::memory_order_acquire)) return;
+		std::vector<RE::PlayerInputHandler*> handlers;
+		CollectHandlers(handlers);
+		for (auto* h : handlers) {
+			if (h->IsInputEventHandlingEnabled()) h->SetInputEventHandlingEnabled(false);
+		}
 	}
 }

@@ -2,6 +2,7 @@
 
 #include "Hooks.h"
 #include "MainPump.h"
+#include "ScreenReplay.h"
 #include "SMFMenu.h"
 #include "Settings.h"
 #include "Showcase.h"
@@ -44,6 +45,7 @@ namespace
 			// before anything relies on Showcase::OnFrame advancing.
 			VE::MainPump::Install();
 			VE::Hooks::Install();
+			VE::ScreenReplay::Install();
 			VE::SMFMenu::Register();
 			break;
 		case SKSE::MessagingInterface::kNewGame:

@@ -15,7 +15,6 @@
 
 namespace VE
 {
-	class AnimEventSink;
 	class DeathEventSink;
 	class HitEventSink;
 
@@ -24,12 +23,6 @@ namespace VE
 	public:
 		static Showcase& Get();
 
-		void RecordAction(const char* a_event, RE::Actor* a_performer);
-		// Binds a real kill to the winner's killing animation. Only the
-		// winning side enabled in the settings is recorded: the player when
-		// PlayerVictory is on, NPCs (followers / allied NPCs) when
-		// FollowerVictory or NpcVictory is on.
-		void NotifyWinnerKill(RE::Actor* a_killer, RE::Actor* a_victim);
 		// Single-entry point for a confirmed kill, fed by both TESDeathEvent
 		// and the corpse-scan fallback. Deduplicates by victim FormID so a
 		// kill is attributed once even when both paths see it.
@@ -41,9 +34,6 @@ namespace VE
 		// Mid-dance pull: configured dance partners that were not on stage at
 		// showcase start are pulled into the formation ring while dancing.
 		void PullDancePartners();
-		[[nodiscard]] bool ShouldCaptureFrom(RE::Actor* a_actor) const;
-		[[nodiscard]] bool IsEnabledWinner(RE::Actor* a_actor) const;
-		void EnsureSink(RE::Actor* a_actor);
 		[[nodiscard]] std::vector<std::string> GetFollowerNames() const;
 		void Initialize();
 		void Reset();
@@ -81,17 +71,6 @@ namespace VE
 			kNone,
 			kLdaR,
 			kGoroshi,
-		};
-
-		struct CapturedAction
-		{
-			std::string                 event{};
-			RE::NiPointer<RE::Actor>    performer{};
-			RE::NiPointer<RE::Actor>    holder{};
-			RE::NiPointer<RE::Actor>    victim{};
-			float                       timestamp{ 0.0f };
-			bool                        finisher{ false };
-			bool                        kill{ false };
 		};
 
 		// Pre-show state of one performer. Everything is restored when the
@@ -161,12 +140,7 @@ namespace VE
 		int                                  rosterPeak{ 0 };
 		bool                                 killedStrongEnemy{ false };
 		std::vector<RE::NiPointer<RE::Actor>> roster{};
-		std::vector<CapturedAction>          captured{};
-		// Most recent attack/finisher event per actor, kept briefly so a
-		// kill can be bound to the exact animation the winner performed.
-		std::vector<CapturedAction>          recentActions{};
 		std::unordered_set<RE::FormID>       processedDeaths{};
-		RE::NiPointer<RE::Actor>             lastVictim{};
 		RE::NiPointer<RE::Actor>             lastFollowerKiller{};
 		RE::NiPointer<RE::Actor>             lastPartyKiller{};
 		RE::NiPointer<RE::Actor>             lastAllyCombatant{};
@@ -202,13 +176,10 @@ namespace VE
 		RE::TESObjectCELL*                   stageCell{ nullptr };
 		bool                                 stageResolved{ false };
 		int                                  stageLightingState{ -1 }; // -1 unknown, 0 dark, 1 lit
+		int                                  stageLightPasses{ 0 };
+		float                                stageLightTimer{ 0.0f };
 		float                                stageAnchorTimer{ 0.0f };
 		std::vector<StageAnchor>             stageAnchors{};
-
-		std::unordered_set<std::string>      knownKillmoves{};
-		std::vector<CapturedAction>          plan{};
-		std::vector<float>                   segmentTimes{};
-		std::size_t                          planIndex{ 0 };
 
 		bool                                 previewMode{ false };
 		int                                  previewToken{ 0 };
@@ -228,9 +199,6 @@ namespace VE
 		bool                                 controlsLocked{ false };
 		bool                                 spaceWasDown{ false };
 
-		// One anim-event sink per actor: BSAnimationGraphEvent::holder is
-		// frequently null, so the sink knows its owner actor.
-		std::unordered_map<RE::Actor*, AnimEventSink*> sinks{};
 		DeathEventSink*                      deathSink{ nullptr };
 		HitEventSink*                        hitSink{ nullptr };
 
@@ -241,7 +209,6 @@ namespace VE
 		void TickPhase(float a_delta, RE::Actor* a_centerActor);
 		void UpdateFormationApproach(float a_delta);
 		void UpdateStageAnchors(float a_delta);
-		void LoadKillmoveTable();
 		void ResolveForms();
 		[[nodiscard]] const void* CharacterInstance(RE::Actor* a_actor) const;
 		void RefreshDanceTargets();
@@ -252,7 +219,6 @@ namespace VE
 		[[nodiscard]] std::vector<RE::NiPointer<RE::Actor>> CollectFollowers() const;
 		void BeginEncounter(RE::Actor* a_actor);
 		void TrackDeaths(RE::Actor* a_actor);
-		void BuildMontagePlan(float a_introLength);
 		void StartShowcase(RE::Actor* a_winner, bool a_npcMode);
 		void StartShowcaseGroup(const std::vector<RE::Actor*>& a_winners, bool a_npcMode);
 		void AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors,
@@ -276,7 +242,6 @@ namespace VE
 		[[nodiscard]] bool MusicPlaying() const noexcept;
 		void StopMusic();
 		void RestoreCamera();
-		void TriggerSegment(std::size_t a_index);
 		void UpdateIntro(float a_delta);
 		void EndIntro();
 		void UpdateDance(float a_delta);
@@ -286,10 +251,7 @@ namespace VE
 		void ResolveStageCell();
 		[[nodiscard]] bool RingSlot(std::size_t a_order, RE::NiPoint3& a_pos, float& a_yaw) const;
 		void TeleportToStage(RE::Actor* a_actor, const RE::NiPoint3& a_pos, float a_yaw);
-		void ApplyStageLighting(bool a_lit);
+		int ApplyStageLighting(bool a_lit);
 		void EnsureStageLighting(bool a_lit);
-
-		[[nodiscard]] bool IsKillmoveEvent(const char* a_event) const;
-		[[nodiscard]] bool IsNormalAttackEvent(const char* a_event) const;
 	};
 }

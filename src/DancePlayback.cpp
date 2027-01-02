@@ -23,6 +23,12 @@ namespace
 	constexpr float       kRetryInterval = 0.8f;        // per-actor retry cadence
 	constexpr float       kRetryWindow = 6.0f;          // only retry early in the dance
 	constexpr int         kMaxPerActorRetries = 5;      // bounded graph resets
+	// A kick resets the animation graph (IdleForceDefaultState), which
+	// restarts the choreography. Only kick when nothing has started yet
+	// (no clocked clip at all): a kick fired over an already-running dance
+	// visibly snaps the dance back to its start and makes it look wooden.
+	constexpr float       kNoClipGrace = 1.8f;          // wait before first rescue kick
+	constexpr int         kMaxRescueRetries = 3;
 
 	std::mutex g_triggerLock{};
 	std::unordered_set<std::uint32_t> g_triggerPerformers{};
@@ -164,12 +170,23 @@ namespace VE
 			}
 			return;
 		}
+		// Rescue kicks only while the dance has not started at all. Once
+		// any dancer's clip is clocked, the remaining delay is a transient
+		// attribution lag (the clip usually shows up within a frame); resetting
+		// the graph here would restart a dance that is already playing.
+		if (totalClips > 0) {
+			if (!sawClips) {
+				sawClips = true;
+			}
+			return;
+		}
+		if (elapsed < kNoClipGrace) return;
 		for (auto* actor : pending) {
 			int& tries = perActorRetries[actor->GetFormID()];
-			if (tries >= kMaxPerActorRetries) continue;
+			if (tries >= kMaxRescueRetries) continue;
 			++tries;
-			spdlog::info("[VictoryEncore] OAR dance kick retry for '{}' {}/{} (token={})",
-				actor->GetName(), tries, kMaxPerActorRetries, token);
+			spdlog::info("[VictoryEncore] OAR dance rescue kick for '{}' {}/{} (token={}, no clip after {:.1f}s)",
+				actor->GetName(), tries, kMaxRescueRetries, token, elapsed);
 			KickIdle(actor);
 		}
 	}
