@@ -507,6 +507,8 @@ namespace VE
 		active = true;
 		BorrowCameraFromCinemacam();
 		BeginOwnership();
+		smoothPos = RE::NiPoint3{};
+		smoothInit = false;
 
 		spdlog::info("[VictoryEncore] showcase camera started: subject='{}' preset={} "
 		             "samples={} duration={:.2f}s fov={:.0f} (camera locked to dancer)",
@@ -577,9 +579,38 @@ namespace VE
 		return true;
 	}
 
+	void LDACameraController::SetBodyActors(std::vector<RE::NiPointer<RE::Actor>> a_actors)
+	{
+		bodies = std::move(a_actors);
+	}
+
+	// Anti-penetration: the camera position is pushed out of a vertical
+	// body capsule around every performer (lead included). The capsule is
+	// approximated by a sphere at chest height; a 70-unit radius covers an
+	// adult body plus a small breathing margin. This keeps the shot from
+	// clipping into a dancer's model when the authored track (or the orbit
+	// fallback) swings close to the body.
+	void LDACameraController::ResolveBodyCollision(RE::NiPoint3& a_pos) const
+	{
+		constexpr float kLeadRadius = 85.0f;
+		constexpr float kBodyRadius = 70.0f;
+		constexpr float kChestZ = 72.0f;
+		for (const auto& handle : bodies) {
+			auto* actor = handle.get();
+			if (!actor || actor->IsDead() || actor->IsDisabled()) continue;
+			const RE::NiPoint3 center = actor->GetPosition() + RE::NiPoint3{ 0.0f, 0.0f, kChestZ };
+			RE::NiPoint3 d = a_pos - center;
+			float dist = d.Length();
+			const float radius = actor == subject.get() ? kLeadRadius : kBodyRadius;
+			if (dist >= radius) continue;
+			RE::NiPoint3 dir{ 1.0f, 0.0f, 0.0f };
+			if (dist > 1e-3f) dir = d / dist;
+			a_pos = center + dir * radius;
+		}
+	}
+
 	void LDACameraController::Update(float a_delta, float a_musicTime)
 	{
-		(void)a_delta;
 		if (!active) return;
 		// While an ImGui/Scaleform menu is open, do not re-assert the camera
 		// state or rewrite the pose: menu close otherwise triggers a one-frame
@@ -590,7 +621,17 @@ namespace VE
 		RE::NiQuaternion look = QuatIdentity();
 		float poseFov = 60.0f;
 		if (!ComputeShowcasePose(a_musicTime, pos, look, poseFov)) return;
-		ApplyPose(pos, look, poseFov);
+		// Keep the shot outside every performer's body, then approach the
+		// resolved position smoothly so pull-backs never pop.
+		ResolveBodyCollision(pos);
+		if (!smoothInit) {
+			smoothPos = pos;
+			smoothInit = true;
+		} else {
+			const float k = 1.0f - std::exp(-a_delta * 14.0f);
+			smoothPos = smoothPos + (pos - smoothPos) * k;
+		}
+		ApplyPose(smoothPos, look, poseFov);
 	}
 
 	void LDACameraController::Stop()
@@ -603,5 +644,8 @@ namespace VE
 		active = false;
 		subject = nullptr;
 		presetTrack = CameraTrack{};
+		bodies.clear();
+		smoothPos = RE::NiPoint3{};
+		smoothInit = false;
 	}
 }

@@ -18,6 +18,7 @@ namespace VE
 {
 	class AnimEventSink;
 	class DeathEventSink;
+	class HitEventSink;
 
 	class Showcase
 	{
@@ -32,6 +33,11 @@ namespace VE
 		void NotifyWinnerKill(RE::Actor* a_killer, RE::Actor* a_victim);
 		void NotifyFollowerKill(RE::Actor* a_follower);
 		void NotifyPartyKill(RE::Actor* a_killer);
+		// Damage attribution for the center-rights decision (TESHitEvent).
+		void AddHitDamage(RE::Actor* a_cause, RE::Actor* a_target, float a_damage);
+		// Mid-dance pull: configured dance partners that were not on stage at
+		// showcase start are pulled into the formation ring while dancing.
+		void PullDancePartners();
 		[[nodiscard]] bool ShouldCaptureFrom(RE::Actor* a_actor) const;
 		[[nodiscard]] bool IsEnabledWinner(RE::Actor* a_actor) const;
 		void EnsureSink(RE::Actor* a_actor);
@@ -190,6 +196,15 @@ namespace VE
 		bool                                 playerEngaged{ false };
 		std::unordered_set<RE::Actor*>       engagedFollowers{};
 		std::unordered_set<RE::Actor*>       engagedAllies{};
+		// Center-rights (C位) combat stats, reset per encounter and read once
+		// at showcase start: a follower with strictly more kills or strictly
+		// more damage than the player takes the C position (ties keep the
+		// player). The decision is made once and never re-evaluated mid-show.
+		int                                  playerKills{ 0 };
+		float                                playerDamage{ 0.0f };
+		std::unordered_map<RE::FormID, int>  followerKills{};
+		std::unordered_map<RE::FormID, float> followerDamage{};
+		float                                partnerPullTimer{ 0.0f };
 
 		bool                                 npcMode{ false };
 		RE::NiPointer<RE::Actor>             winner{};
@@ -236,6 +251,7 @@ namespace VE
 
 		AnimEventSink*                       sink{ nullptr };
 		DeathEventSink*                      deathSink{ nullptr };
+		HitEventSink*                        hitSink{ nullptr };
 
 		Showcase() = default;
 		Showcase(const Showcase&) = delete;
@@ -254,7 +270,8 @@ namespace VE
 		void BuildMontagePlan(float a_introLength);
 		void StartShowcase(RE::Actor* a_winner, bool a_npcMode);
 		void StartShowcaseGroup(const std::vector<RE::Actor*>& a_winners, bool a_npcMode);
-		void AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors);
+		void AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors,
+			RE::Actor* a_center = nullptr);
 		void ClearStagePerformers();
 		void CaptureStageBackup();
 		void ApplyStageOptions();

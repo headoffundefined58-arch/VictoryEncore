@@ -28,6 +28,10 @@ namespace VE
 		void Update(float a_delta, float a_musicTime);
 		void Stop();
 
+		// Actors the camera must never enter: the shot is pushed out of a
+		// body capsule around each of them (occlusion / anti-penetration).
+		void SetBodyActors(std::vector<RE::NiPointer<RE::Actor>> a_actors);
+
 		[[nodiscard]] bool IsActive() const noexcept { return active; }
 		[[nodiscard]] bool HasPresetTrack() const noexcept { return presetTrack.Valid(); }
 
@@ -48,8 +52,14 @@ namespace VE
 		RE::NiPointer<RE::Actor> subject{};
 		CameraTrack              presetTrack{};
 		bool                     active{ false };
+		// Performer capsules kept out of the shot + smoothing state for the
+		// applied camera position (pull-back moves must feel natural).
+		std::vector<RE::NiPointer<RE::Actor>> bodies{};
+		RE::NiPoint3             smoothPos{};
+		bool                     smoothInit{ false };
 
 		bool ComputeShowcasePose(float a_time, RE::NiPoint3& a_pos,
 			RE::NiQuaternion& a_lookDir, float& a_fov) const;
+		void ResolveBodyCollision(RE::NiPoint3& a_pos) const;
 	};
 }

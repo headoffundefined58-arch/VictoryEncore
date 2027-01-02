@@ -125,6 +125,37 @@ namespace VE
 		}
 	};
 
+	// Damage attribution for the center-rights decision. TESHitEvent does
+	// not carry the damage amount, so each hit is estimated from the weapon's
+	// attack damage (spells/other sources use a flat estimate). Only hits
+	// landing on non-party actors while the encounter is running count.
+	class HitEventSink final : public RE::BSTEventSink<RE::TESHitEvent>
+	{
+	public:
+		RE::BSEventNotifyControl ProcessEvent(const RE::TESHitEvent* a_event,
+			RE::BSTEventSource<RE::TESHitEvent>*) override
+		{
+			if (!a_event || !a_event->target || !a_event->cause) {
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			auto* target = a_event->target.get()->As<RE::Actor>();
+			auto* cause = a_event->cause.get()->As<RE::Actor>();
+			if (!target || !cause || target == cause) {
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			float damage = 6.0f;
+			if (a_event->source) {
+				if (auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_event->source)) {
+					damage = static_cast<float>(weap->GetAttackDamage());
+				} else {
+					damage = 10.0f;
+				}
+			}
+			Showcase::Get().AddHitDamage(cause, target, damage);
+			return RE::BSEventNotifyControl::kContinue;
+		}
+	};
+
 	Showcase& Showcase::Get()
 	{
 		static Showcase instance;
@@ -352,6 +383,12 @@ namespace VE
 			deathSink = new DeathEventSink();
 			if (auto* es = RE::ScriptEventSourceHolder::GetSingleton()) {
 				es->AddEventSink<RE::TESDeathEvent>(deathSink);
+			}
+		}
+		if (!hitSink) {
+			hitSink = new HitEventSink();
+			if (auto* es = RE::ScriptEventSourceHolder::GetSingleton()) {
+				es->AddEventSink<RE::TESHitEvent>(hitSink);
 			}
 		}
 	}
@@ -643,6 +680,11 @@ namespace VE
 	{
 		if (!a_killer || phase != Phase::kIdle || previewMode) return;
 		++killCount;
+		// Per-actor kill tallies for the center-rights decision.
+		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+			if (a_killer == player) ++playerKills;
+			else if (a_killer->IsPlayerTeammate()) ++followerKills[a_killer->GetFormID()];
+		}
 		lastPartyKillTime = clock;
 		lastPartyKiller = RE::NiPointer<RE::Actor>{ a_killer };
 		victoryArmed = true;
@@ -653,6 +695,20 @@ namespace VE
 			engagedFollowers.insert(a_killer);
 		}
 		spdlog::debug("[VictoryEncore] party kill #{} by '{}'", killCount, a_killer->GetName());
+	}
+
+	void Showcase::AddHitDamage(RE::Actor* a_cause, RE::Actor* a_target, float a_damage)
+	{
+		if (!a_cause || !a_target || a_damage <= 0.0f) return;
+		// Only hits that land on non-party actors during the encounter count;
+		// party-damage (heals, friendly fire on allies) is ignored.
+		if (phase != Phase::kIdle || previewMode) return;
+		if (a_target == RE::PlayerCharacter::GetSingleton() || a_target->IsPlayerTeammate()) return;
+		if (a_cause == RE::PlayerCharacter::GetSingleton()) {
+			playerDamage += a_damage;
+		} else if (a_cause->IsPlayerTeammate()) {
+			followerDamage[a_cause->GetFormID()] += a_damage;
+		}
 	}
 
 	bool Showcase::IsHumanoid(RE::Actor* a_actor) const
@@ -743,6 +799,10 @@ namespace VE
 		recentActions.clear();
 		roster.clear();
 		killCount = 0;
+		playerKills = 0;
+		playerDamage = 0.0f;
+		followerKills.clear();
+		followerDamage.clear();
 		lastVictim.reset();
 		playerEngaged = false;
 		engagedFollowers.clear();
@@ -950,7 +1010,49 @@ namespace VE
 		while (performers.size() > static_cast<std::size_t>(cfg.maxDancers)) {
 			performers.pop_back();
 		}
-		AddStagePerformers(performers);
+		// Center rights (C位): decided once, at showcase start, from the whole
+		// encounter's tallies — a follower takes the C position only with
+		// STRICTLY more kills or strictly more damage than the player; ties
+		// keep the player at C (stable, no repeated switching). Never
+		// re-evaluated while the show runs.
+		RE::Actor* centerOverride = nullptr;
+		if (!npcMode) {
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			int bestKills = -1;
+			float bestDamage = -1.0f;
+			RE::Actor* best = nullptr;
+			for (const auto& handle : performers) {
+				auto* f = handle.get();
+				if (!f || f == player || !f->IsPlayerTeammate()) continue;
+				const auto fk = followerKills.find(f->GetFormID());
+				const auto fd = followerDamage.find(f->GetFormID());
+				const int kills = fk != followerKills.end() ? fk->second : 0;
+				const float damage = fd != followerDamage.end() ? fd->second : 0.0f;
+				if (kills > playerKills || damage > playerDamage) {
+					if (kills > bestKills || (kills == bestKills && damage > bestDamage)) {
+						best = f;
+						bestKills = kills;
+						bestDamage = damage;
+					}
+				}
+			}
+			if (best) centerOverride = best;
+			spdlog::info("[VictoryEncore] center rights: player kills={} damage={:.0f}; "
+			             "best follower '{}' kills={} damage={:.0f}; C='{}'",
+				playerKills, playerDamage,
+				best ? best->GetName() : "(none)",
+				(std::max)(bestKills, 0), (std::max)(bestDamage, 0.0f),
+				centerOverride ? centerOverride->GetName() : (player ? player->GetName() : "(none)"));
+			// When the follower takes C the player still dances as a partner.
+			if (centerOverride && player && !player->IsDead()) {
+				if (std::find_if(performers.begin(), performers.end(),
+					[&](const RE::NiPointer<RE::Actor>& h) { return h.get() == player; }) ==
+					performers.end()) {
+					performers.push_back(RE::NiPointer<RE::Actor>{ player });
+				}
+			}
+		}
+		AddStagePerformers(performers, centerOverride);
 		CaptureStageBackup();
 		// All participants become invulnerable the moment the encore starts:
 		// no damage, death, knockback, grabs, paralysis or AI/scene swap.
@@ -1038,12 +1140,19 @@ namespace VE
 	//     then configured dance partners.
 	//   * Each companion approaches C with a staggered delay and stops on its
 	//     surrounding ring spot: first 6 at r=150, remaining (up to 9) at r=245.
-	void Showcase::AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors)
+	void Showcase::AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors,
+		RE::Actor* a_center)
 	{
 		ClearStagePerformers();
 		const auto& cfg = Settings::Get();
 		auto* player = RE::PlayerCharacter::GetSingleton();
-		RE::Actor* centerActor = (!npcMode && player && !player->IsDead()) ? player : nullptr;
+		RE::Actor* centerActor = nullptr;
+		if (a_center && !a_center->IsDead() && !a_center->IsDisabled()) {
+			centerActor = a_center;
+		}
+		if (!centerActor) {
+			centerActor = (!npcMode && player && !player->IsDead()) ? player : nullptr;
+		}
 		if (!centerActor) {
 			for (const auto& handle : a_actors) {
 				if (auto* a = handle.get(); a && !a->IsDead()) { centerActor = a; break; }
@@ -1130,6 +1239,81 @@ namespace VE
 			while (deltaYaw < -180.0f) deltaYaw += 360.0f;
 			actor->SetRotationZ(st.startYaw + deltaYaw * ease);
 			if (t >= 1.0f) st.done = true;
+		}
+	}
+
+	// Mid-dance partner pull: configured dance partners that were not on
+	// stage at showcase start are pulled into the next free formation ring
+	// slot while the dance runs (checked every 2 s), so a partner that
+	// lagged behind or arrived late still joins the number.
+	void Showcase::PullDancePartners()
+	{
+		if (npcMode || previewMode || phase != Phase::kDance) return;
+		const auto& cfg = Settings::Get();
+		if (!cfg.addPartners || cfg.dancePartners.empty()) return;
+		const std::size_t limit = static_cast<std::size_t>((std::clamp)(cfg.maxDancers, 1, 10));
+		if (stagePerformers.size() >= limit) return;
+
+		const auto followers = CollectFollowers();
+		for (const auto& name : cfg.dancePartners) {
+			for (const auto& handle : followers) {
+				auto* f = handle.get();
+				if (!f || f->IsDead() || f->IsDisabled()) continue;
+				if (f->GetName() != name) continue;
+				if (std::find(stagePerformers.begin(), stagePerformers.end(), handle) !=
+					stagePerformers.end()) {
+					continue;
+				}
+				if (stagePerformers.size() >= limit) return;
+
+				// Append-only backup of the arrival's pre-show state so the
+				// restore still returns everyone to their original spot.
+				StageBackup b;
+				b.actor = handle;
+				b.position = f->GetPosition();
+				b.collision = f->HasCollision();
+				b.aiEnabled = f->IsAIEnabled();
+				if (auto* cc = f->GetCharController()) {
+					b.hasCharController = true;
+					b.ccNoSim = cc->flags.any(RE::CHARACTER_FLAGS::kNoSim);
+					b.ccNoCharacterCollisions =
+						cc->flags.any(RE::CHARACTER_FLAGS::kNoCharacterCollisions);
+					b.ccNotPushable = cc->flags.any(RE::CHARACTER_FLAGS::kNotPushablePermanent);
+					b.ccGravity = cc->gravity;
+				}
+				stageBackup.push_back(b);
+
+				stagePerformers.push_back(handle);
+				ParticipantGuard::Get().Protect(stagePerformers);
+				ApplyStageOptions();
+
+				// Same ring layout as AddStagePerformers.
+				constexpr float kPi = 3.14159265358979323846f;
+				const float cYawDeg = cYaw * 180.0f / kPi;
+				constexpr float kInnerRadius = 150.0f;
+				constexpr float kRingStep = 95.0f;
+				constexpr int   kRingCapacity = 6;
+				const std::size_t order = stagePerformers.size() - 2;
+				const int ring = static_cast<int>(order / kRingCapacity);
+				const int slotInRing = static_cast<int>(order % kRingCapacity);
+				const float radius = kInnerRadius + static_cast<float>(ring) * kRingStep;
+				const float angleDeg = cYawDeg + 30.0f + static_cast<float>(ring) * 30.0f +
+					static_cast<float>(slotInRing) * (360.0f / static_cast<float>(kRingCapacity));
+				const float rad = angleDeg * kPi / 180.0f;
+				ApproachState st;
+				st.actor = handle;
+				st.startPos = f->GetPosition();
+				st.targetPos = RE::NiPoint3{ cCenter.x + std::cos(rad) * radius,
+					cCenter.y + std::sin(rad) * radius, cCenter.z };
+				st.startYaw = f->GetAngleZ();
+				st.targetYaw = angleDeg + 180.0f;
+				st.delay = 0.0f;
+				st.duration = 0.70f;
+				approachQueue.push_back(std::move(st));
+
+				spdlog::info("[VictoryEncore] dance partner '{}' pulled into the formation "
+				             "(slot {})", f->GetName(), stagePerformers.size() - 1);
+			}
 		}
 	}
 
@@ -1303,6 +1487,9 @@ namespace VE
 		RE::Actor* centerActor = stagePerformers.empty() ? nullptr : stagePerformers.front().get();
 		if (!centerActor) centerActor = RE::PlayerCharacter::GetSingleton();
 		LDACameraController::Get().Start(centerActor, &currentCameraTrack);
+		// Camera anti-penetration: the shot is pushed out of every
+		// performer's body capsule (lead dancer included).
+		LDACameraController::Get().SetBodyActors(stagePerformers);
 		spdlog::info("[VictoryEncore] player input gated for showcase (preset camera={}, "
 		             "camera locked to dancer, Space ends)", currentCameraTrack.Valid());
 	}
@@ -1514,6 +1701,13 @@ namespace VE
 		if (ActiveSongMode() == DanceMode::kLdaR) {
 			LDAAnimationClock::Get().SetSeconds(musicTimer);
 			DancePlayback::Get().Update(a_delta, danceClockTargets, true);
+		}
+		// Auto-pull: every 2 s while dancing, configured dance partners that
+		// are not yet on stage are pulled into the formation ring.
+		partnerPullTimer += a_delta;
+		if (partnerPullTimer >= 2.0f) {
+			partnerPullTimer = 0.0f;
+			PullDancePartners();
 		}
 		LDACameraController::Get().Update(a_delta, musicTimer);
 		if (ActiveSongMode() == DanceMode::kLdaR) {
