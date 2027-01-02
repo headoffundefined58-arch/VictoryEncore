@@ -47,6 +47,7 @@ namespace
 
 	// Diagnostics clock (music-time based, rate-limits the pose heartbeat).
 	float g_lastBeatLog{ -100.0f };
+	float g_lastRoomLog{ -100.0f };
 
 	std::mutex g_poseLock{};
 	RE::NiPoint3     g_posePos{};
@@ -617,6 +618,65 @@ namespace VE
 		}
 	}
 
+	// Room containment: the shot must stay inside the room - no wall
+	// penetration and no camera drifting outside the room. A physics ray is
+	// cast from just above the dancer's head (outside the actor's own
+	// collision capsule) to the camera; if it hits static geometry (wall,
+	// floor, ceiling, furniture) the camera is pulled in front of the hit
+	// point with a near-plane margin. Interior cells additionally clamp the
+	// horizontal orbit radius. Runs on the main thread right before the pose
+	// is published.
+	constexpr float kRoomMargin = 26.0f;
+	constexpr float kMinRoomDistance = 10.0f;
+	constexpr float kMaxIndoorDistance = 520.0f;
+
+	void ResolveRoomCollision(RE::Actor* a_actor, float a_musicTime, RE::NiPoint3& a_pos,
+		bool a_log)
+	{
+		if (!a_actor) return;
+		auto* cell = a_actor->GetParentCell();
+		const RE::NiPoint3 stage = a_actor->GetPosition();
+		if (cell && cell->IsInteriorCell()) {
+			const float dx = a_pos.x - stage.x;
+			const float dy = a_pos.y - stage.y;
+			const float horiz = std::sqrt(dx * dx + dy * dy);
+			if (horiz > kMaxIndoorDistance && horiz > 1e-3f) {
+				const float s = kMaxIndoorDistance / horiz;
+				a_pos.x = stage.x + dx * s;
+				a_pos.y = stage.y + dy * s;
+			}
+		}
+		auto* world = cell ? cell->GetbhkWorld() : nullptr;
+		if (!world) return;
+		const float height = (std::max)(a_actor->GetHeight(), 80.0f);
+		const RE::NiPoint3 anchor{ stage.x, stage.y, stage.z + height + 24.0f };
+		const RE::NiPoint3 delta = a_pos - anchor;
+		const float len = delta.Length();
+		if (len < 1.0f) return;
+		RE::bhkPickData pick{};
+		pick.rayInput.from = RE::hkVector4(anchor);
+		pick.rayInput.to = RE::hkVector4(a_pos);
+		pick.rayInput.enableShapeCollectionFilter = false;
+		pick.rayInput.filterInfo = 0;
+		world->PickObject(pick);
+		if (!pick.rayOutput.HasHit()) return;
+		const float frac = pick.rayOutput.hitFraction;
+		if (frac <= 0.0f || frac >= 1.0f) return;
+		const float hitDist = frac * len;
+		// Ignore the dancer's own capsule / anything right at the ray origin.
+		if (hitDist < 16.0f) return;
+		const float safeDist = (std::max)(kMinRoomDistance, hitDist - kRoomMargin);
+		if (safeDist >= len - 0.5f) return;
+		const RE::NiPoint3 clamped = anchor + (delta / len) * safeDist;
+		if (a_log && a_musicTime - g_lastRoomLog >= 2.0f) {
+			g_lastRoomLog = a_musicTime;
+			spdlog::info("[VictoryEncore] camera room collision: pulled in {:.0f} -> {:.0f} "
+			             "(hit at {:.0f}, interior={})",
+				len, safeDist, hitDist, cell && cell->IsInteriorCell());
+		}
+		a_pos = clamped;
+	}
+
 	bool LDACameraController::ComputeShowcasePose(float a_time, RE::NiPoint3& a_pos,
 		RE::NiQuaternion& a_lookDir, float& a_fov) const
 	{
@@ -727,12 +787,31 @@ namespace VE
 		// Keep the shot outside every performer's body, then approach the
 		// resolved position smoothly so pull-backs never pop.
 		ResolveBodyCollision(pos);
+		RE::Actor* roomActor = subject.get();
+		if (!roomActor || roomActor->IsDead()) roomActor = RE::PlayerCharacter::GetSingleton();
+		ResolveRoomCollision(roomActor, a_musicTime, pos, false);
 		if (!smoothInit) {
 			smoothPos = pos;
 			smoothInit = true;
 		} else {
 			const float k = 1.0f - std::exp(-a_delta * 14.0f);
 			smoothPos = smoothPos + (pos - smoothPos) * k;
+		}
+		// Hard containment after smoothing: the lagging smoothed position can
+		// still sit beyond a wall when the target was just pulled in.
+		ResolveRoomCollision(roomActor, a_musicTime, smoothPos, true);
+		if (roomActor) {
+			// If the collision pull-in left the shot looking away from the
+			// dancer, aim it back at the dancer's chest.
+			const RE::NiPoint3 stage = roomActor->GetPosition();
+			RE::NiPoint3 toChest = (stage + RE::NiPoint3{ 0.0f, 0.0f, 96.0f }) - smoothPos;
+			if (toChest.Length() > 1e-3f) {
+				toChest = Norm(toChest);
+				const RE::NiPoint3 fwd = Norm(RotateByQuat(look, RE::NiPoint3{ 0.0f, 1.0f, 0.0f }));
+				if (fwd.Dot(toChest) < 0.5f) {
+					look = LookQuat(toChest, RE::NiPoint3{ 0.0f, 0.0f, 1.0f });
+				}
+			}
 		}
 		if (a_musicTime - g_lastBeatLog >= 2.0f) {
 			g_lastBeatLog = a_musicTime;

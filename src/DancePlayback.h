@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace RE
@@ -21,8 +23,11 @@ namespace VE
 	//   3. per dancer: ClearConditionStateData + "IdleForceDefaultState"
 	// The DS_* OAR submods then replace the vanilla mt_idle standing idle with
 	// the full authored choreography while the conditions hold.
-	// Like upstream, if the dance clips have not been generated ~1s after the
-	// kick, the idle event is re-sent a limited number of times.
+	// Every dancer is tracked independently: OAR can take several kicks to
+	// evaluate the condition on a given actor, and a global "some clip was
+	// clocked" flag used to stop retrying before partners got their clip.
+	// Retries are bounded (per actor, early window only) because a mid-show
+	// graph reset can deadlock hdtSMP64's TBB frame sync.
 	struct DanceClockTarget
 	{
 		RE::NiPointer<RE::Actor> actor{};
@@ -39,12 +44,17 @@ namespace VE
 
 		void Start(const std::vector<RE::NiPointer<RE::Actor>>& a_performers, int a_token);
 		// Keeps the VEDanceToken trigger snapshot alive and performs bounded
-		// early retries until OAR clocks the dance clip.
+		// early retries for every dancer whose own graph has no clocked dance
+		// clip yet.
 		void Update(float a_delta,
 			const std::vector<DanceClockTarget>& a_targets,
 			bool a_reassert = true);
 		void Stop();
-		// Re-assert the OAR dance idle on one actor (e.g. after a kill replay).
+		// Adds a partner pulled into the formation while the dance is already
+		// running: joins the VEDanceToken participant snapshot and gets kicked
+		// into the dance idle like the original cast.
+		void AddPerformer(RE::Actor* a_actor, const void* a_character);
+		// Re-assert the OAR dance idle on one actor.
 		void KickIdle(RE::Actor* a_actor);
 
 		[[nodiscard]] bool Active() const noexcept { return active; }
@@ -54,12 +64,14 @@ namespace VE
 		void SetToken(int a_token);
 
 		std::vector<RE::NiPointer<RE::Actor>> performers{};
+		std::unordered_map<std::uint32_t, int> perActorRetries{};
 		int                                   token{ 0 };
 		bool                                  active{ false };
 		bool                                  sawClips{ false };
+		bool                                  allClockedLogged{ false };
+		bool                                  retryWindowLogged{ false };
 		float                                 elapsed{ 0.0f };
 		float                                 retryTimer{ 0.0f };
-		int                                   retriesLeft{ 0 };
 	};
 
 	// Thread-safe snapshot consumed by the VEDanceToken OAR condition, which

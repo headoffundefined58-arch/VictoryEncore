@@ -1174,9 +1174,15 @@ namespace VE
 			}
 			ParticipantGuard::Get().Protect(guardList);
 		}
-		// Stage options (unequip weapons, TCL, AI, HUD) are applied at the
-		// intro -> dance transition so the winner keeps their weapon drawn
-		// for the kill-replay animations during the intro.
+		// Stage options (sheathe + unequip weapons/arrows/shield, stop combat,
+		// disable AI, hide HUD) apply the moment the encore triggers - not at
+		// the intro -> dance transition - so the player and every partner put
+		// their weapons away as soon as the victory encore starts. The intro
+		// kill replay still plays because it drives the winner's animation
+		// graph events (no equipped weapon required); it fires after a short
+		// settle delay in UpdateIntro. Doing the equipment change here also
+		// means nothing re-equips mid-dance and interrupts the choreography.
+		ApplyStageOptions();
 		LockControls();
 
 		bool playing = false;
@@ -1435,6 +1441,11 @@ namespace VE
 				stagePerformers.push_back(handle);
 				ParticipantGuard::Get().Protect(stagePerformers);
 				ApplyStageOptions();
+				// A partner joining mid-dance must also dance: register her
+				// graph character for the clock and join the OAR trigger.
+				const void* ch = CharacterInstance(f);
+				danceClockTargets.push_back({ handle, ch });
+				DancePlayback::Get().AddPerformer(f, ch);
 
 				// Same ring layout as AddStagePerformers.
 				constexpr float kPi = 3.14159265358979323846f;
@@ -1531,36 +1542,50 @@ namespace VE
 			auto* actor = handle.get();
 			if (!actor || actor->IsDead()) continue;
 			int removed = 0;
-			RE::TESBoundObject* stillEquipped = nullptr;
+			std::string failed;
+			std::vector<RE::TESBoundObject*> handled;
+			const auto tryUnequip = [&](RE::TESBoundObject* a_obj, RE::ExtraDataList* a_extra) {
+				if (!a_obj) return;
+				if (std::find(handled.begin(), handled.end(), a_obj) != handled.end()) return;
+				handled.push_back(a_obj);
+				if (UnequipSlot(actor, a_obj, a_extra)) {
+					++removed;
+				} else {
+					if (!failed.empty()) failed += ", ";
+					failed += a_obj->GetName();
+				}
+			};
 			if (cfg.unequipWeapons) {
 				for (const bool left : { false, true }) {
 					auto* entry = actor->GetEquippedEntryData(left);
-					auto* obj = entry ? entry->object : nullptr;
-					if (!obj || !obj->As<RE::TESObjectWEAP>()) continue;
-					if (UnequipSlot(actor, obj, FirstExtra(entry))) ++removed;
-					else stillEquipped = obj;
+					if (entry && entry->object && entry->object->As<RE::TESObjectWEAP>()) {
+						tryUnequip(entry->object, FirstExtra(entry));
+					} else if (auto* obj = actor->GetEquippedObject(left)) {
+						// Entry data can be missing for scripted / extra-data
+						// weapons; fall back to the equipped object itself.
+						if (auto* weap = obj->As<RE::TESObjectWEAP>()) tryUnequip(weap, nullptr);
+					}
 				}
 				if (auto* ammo = actor->GetCurrentAmmo()) {
-					if (UnequipSlot(actor, ammo)) ++removed;
-					else stillEquipped = ammo;
+					tryUnequip(ammo, nullptr);
 				}
 			}
 			if (cfg.unequipShield) {
-				if (auto* entry = actor->GetEquippedEntryData(true)) {
-					if (auto* arm = entry->object ? entry->object->As<RE::TESObjectARMO>() : nullptr) {
-						if (arm->HasKeywordString("WeapTypeShield") ||
-							arm->HasKeywordString("Shield")) {
-							if (UnequipSlot(actor, arm, FirstExtra(entry))) ++removed;
-							else stillEquipped = arm;
-						}
+				auto* entry = actor->GetEquippedEntryData(true);
+				auto* leftObj = entry && entry->object ? entry->object : actor->GetEquippedObject(true);
+				if (auto* arm = leftObj ? leftObj->As<RE::TESObjectARMO>() : nullptr) {
+					if (arm->HasKeywordString("WeapTypeShield") ||
+						arm->HasKeywordString("ArmorShield") ||
+						arm->HasKeywordString("Shield")) {
+						tryUnequip(arm, entry ? FirstExtra(entry) : nullptr);
 					}
 				}
 			}
-			if (removed > 0 || stillEquipped) {
+			if (removed > 0 || !failed.empty()) {
 				spdlog::info("[VictoryEncore] showcase unequip: '{}' removed {} "
 				             "(weapons={} shield={} failed={})", actor->GetName(), removed,
 					cfg.unequipWeapons, cfg.unequipShield,
-					stillEquipped ? stillEquipped->GetName() : "(none)");
+					failed.empty() ? "(none)" : failed.c_str());
 			}
 		}
 	}
@@ -1578,6 +1603,9 @@ namespace VE
 			if (actor->GetCurrentScene()) actor->SetCurrentScene(nullptr);
 			if (actor->IsInCombat()) actor->StopCombat();
 			actor->StopMoving(1.0f);
+			// Put the weapon away (sheathe) regardless of the unequip toggle:
+			// every dancer performs empty-handed.
+			actor->DrawWeaponMagicHands(false);
 			actor->SetCollision(false);
 			if (auto* cc = actor->GetCharController()) {
 				cc->flags.set(RE::CHARACTER_FLAGS::kNoSim,
@@ -1837,6 +1865,10 @@ namespace VE
 		// running in this phase, so replays cannot be evicted by OAR idle.
 		if (segmentTimes.size() == plan.size()) {
 			while (planIndex < plan.size() && musicTimer >= segmentTimes[planIndex]) {
+				// Let the showcase-start stage transition (sheathe/unequip) settle
+				// before the first replay event fires, so the replay animation is
+				// not swallowed by the equipment animation.
+				if (planIndex == 0 && musicTimer < 0.35f) break;
 				TriggerSegment(planIndex);
 				++planIndex;
 			}

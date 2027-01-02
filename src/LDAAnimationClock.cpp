@@ -194,6 +194,16 @@ namespace
 			return false;
 		}
 
+		// Late character attribution: the first sighting can happen inside a
+		// Generate context whose `character` is null. Adopt the real
+		// character instance as soon as an Update carries it, otherwise
+		// per-dancer tracking (did EVERY dancer actually get the dance clip?)
+		// can never see that actor.
+		if (it->second.character == nullptr && a_context.character != nullptr) {
+			it->second.character = a_context.character;
+			++g_clipCounts[a_context.character];
+		}
+
 		const float time = static_cast<float>((std::clamp)(p.seconds, 0.0, (std::max)(0.0, p.duration - 0.00001)));
 		WriteU8(a_clip, kOffMode, kModeUserControlled);
 		WriteF32(a_clip, kOffPlaybackSpeed, 0.0f);
