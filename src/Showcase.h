@@ -219,6 +219,7 @@ namespace VE
 		std::unordered_map<RE::FormID, int>  followerKills{};
 		std::unordered_map<RE::FormID, float> followerDamage{};
 		float                                partnerPullTimer{ 0.0f };
+		float                                unequipCheckTimer{ 0.0f };
 
 		bool                                 npcMode{ false };
 		RE::NiPointer<RE::Actor>             winner{};
@@ -291,6 +292,7 @@ namespace VE
 		void ClearStagePerformers();
 		void CaptureStageBackup();
 		void ApplyStageOptions();
+		void EnforceUnequip();
 		void StartFadeOut();
 		void Abort();
 		void HandleSceneHotkeys(float a_delta);

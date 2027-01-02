@@ -57,14 +57,28 @@ namespace
 		return a_value.size() >= p.size() && a_value.compare(0, p.size(), p) == 0;
 	}
 
-	void UnequipSlot(RE::Actor* a_actor, RE::TESBoundObject* a_object)
+	bool UnequipSlot(RE::Actor* a_actor, RE::TESBoundObject* a_object,
+		RE::ExtraDataList* a_extraData = nullptr)
 	{
-		if (!a_actor || !a_object) return;
-		if (auto* mgr = RE::ActorEquipManager::GetSingleton()) {
-			// Force + apply now: a queued equip inside the dance idle can
-			// otherwise leave the weapon visually attached.
-			mgr->UnequipObject(a_actor, a_object, nullptr, 1, nullptr, false, true, false, true);
+		if (!a_actor || !a_object) return false;
+		auto* mgr = RE::ActorEquipManager::GetSingleton();
+		if (!mgr) return false;
+		// Force + apply now: a queued unequip inside the dance idle can
+		// otherwise leave the weapon visually attached.
+		if (mgr->UnequipObject(a_actor, a_object, a_extraData, 1, nullptr,
+				false, true, false, true)) {
+			return true;
 		}
+		// Retry on the queued path with the item's extra data: enchanted /
+		// tempered items and busy graphs reject the immediate path.
+		return mgr->UnequipObject(a_actor, a_object, a_extraData, 1, nullptr,
+			true, true, false, true);
+	}
+
+	RE::ExtraDataList* FirstExtra(const RE::InventoryEntryData* a_entry)
+	{
+		return a_entry && a_entry->extraLists && !a_entry->extraLists->empty()
+			? a_entry->extraLists->front() : nullptr;
 	}
 
 }
@@ -1509,6 +1523,48 @@ namespace VE
 		}
 	}
 
+	void Showcase::EnforceUnequip()
+	{
+		const auto& cfg = Settings::Get();
+		if (!cfg.unequipWeapons && !cfg.unequipShield) return;
+		for (const auto& handle : stagePerformers) {
+			auto* actor = handle.get();
+			if (!actor || actor->IsDead()) continue;
+			int removed = 0;
+			RE::TESBoundObject* stillEquipped = nullptr;
+			if (cfg.unequipWeapons) {
+				for (const bool left : { false, true }) {
+					auto* entry = actor->GetEquippedEntryData(left);
+					auto* obj = entry ? entry->object : nullptr;
+					if (!obj || !obj->As<RE::TESObjectWEAP>()) continue;
+					if (UnequipSlot(actor, obj, FirstExtra(entry))) ++removed;
+					else stillEquipped = obj;
+				}
+				if (auto* ammo = actor->GetCurrentAmmo()) {
+					if (UnequipSlot(actor, ammo)) ++removed;
+					else stillEquipped = ammo;
+				}
+			}
+			if (cfg.unequipShield) {
+				if (auto* entry = actor->GetEquippedEntryData(true)) {
+					if (auto* arm = entry->object ? entry->object->As<RE::TESObjectARMO>() : nullptr) {
+						if (arm->HasKeywordString("WeapTypeShield") ||
+							arm->HasKeywordString("Shield")) {
+							if (UnequipSlot(actor, arm, FirstExtra(entry))) ++removed;
+							else stillEquipped = arm;
+						}
+					}
+				}
+			}
+			if (removed > 0 || stillEquipped) {
+				spdlog::info("[VictoryEncore] showcase unequip: '{}' removed {} "
+				             "(weapons={} shield={} failed={})", actor->GetName(), removed,
+					cfg.unequipWeapons, cfg.unequipShield,
+					stillEquipped ? stillEquipped->GetName() : "(none)");
+			}
+		}
+	}
+
 	void Showcase::ApplyStageOptions()
 	{
 		const auto& cfg = Settings::Get();
@@ -1530,29 +1586,8 @@ namespace VE
 				cc->gravity = 0.0f;
 			}
 			actor->EnableAI(false);
-			if (cfg.unequipWeapons) {
-				if (auto* right = static_cast<RE::TESBoundObject*>(actor->GetEquippedObject(false))) {
-					UnequipSlot(actor, right);
-				}
-				if (auto* left = static_cast<RE::TESBoundObject*>(actor->GetEquippedObject(true))) {
-					UnequipSlot(actor, left);
-				}
-				if (auto* ammo = actor->GetCurrentAmmo()) {
-					UnequipSlot(actor, ammo);
-				}
-			}
-			if (cfg.unequipShield) {
-				if (auto* left = actor->GetEquippedEntryData(true)) {
-					if (left->object) {
-						if (auto* arm = left->object->As<RE::TESObjectARMO>()) {
-							if (arm->HasKeywordString("WeapTypeShield")) {
-								UnequipSlot(actor, arm);
-							}
-						}
-					}
-				}
-			}
 		}
+		EnforceUnequip();
 		HUDGate::Get().Configure(cfg.toggleMenus, cfg.toggleNotifications);
 		// Dancing hides every HUD movie (restored by RestoreCamera on Space).
 		HUDGate::Get().SetAllHidden(true);
@@ -1848,6 +1883,14 @@ namespace VE
 		if (partnerPullTimer >= 2.0f) {
 			partnerPullTimer = 0.0f;
 			PullDancePartners();
+		}
+		// Re-assert the weapon/arrow/shield unequip during the dance: scripts
+		// or the dance graph can re-equip an item mid-show and interrupt the
+		// choreography. No-op (and no log) once everything is off.
+		unequipCheckTimer += a_delta;
+		if (unequipCheckTimer >= 1.0f) {
+			unequipCheckTimer = 0.0f;
+			EnforceUnequip();
 		}
 		LDACameraController::Get().Update(a_delta, musicTimer);
 		if (ActiveSongMode() == DanceMode::kLdaR) {
