@@ -550,7 +550,7 @@ namespace VE
 			if (!g_closeMenuRequested.exchange(false, std::memory_order_acq_rel)) return false;
 			if (!g_closeMenuExport || !g_closeMainMenu) {
 				spdlog::warn("[VictoryEncore] SMF main menu close unavailable "
-				             "(export={})", g_closeMenuExport != nullptr);
+				             "(export={})", g_closeMenuExport);
 				return false;
 			}
 			if (!IsMainMenuOpen()) return false;
@@ -566,7 +566,7 @@ namespace VE
 				gone = !IsMainMenuOpen();
 			}
 			spdlog::info("[VictoryEncore] SMF main menu auto-closed: call={} gone={} "
-			             "(export={})", closed, gone, g_closeMenuExport != nullptr);
+			             "(export={})", closed, gone, g_closeMenuExport);
 			return gone;
 		}
 
