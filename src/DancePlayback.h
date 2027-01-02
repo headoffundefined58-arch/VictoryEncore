@@ -1,8 +1,6 @@
 #pragma once
 
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace RE
@@ -40,9 +38,8 @@ namespace VE
 		[[nodiscard]] static bool Available();
 
 		void Start(const std::vector<RE::NiPointer<RE::Actor>>& a_performers, int a_token);
-		// Guards dance priority against other animations stealing a dancer's
-		// idle: if a live clocked dance clip disappears for a performer while
-		// no intro kill replay is running, re-assert the OAR dance idle.
+		// Keeps the VEDanceToken trigger snapshot alive and performs bounded
+		// early retries until OAR clocks the dance clip.
 		void Update(float a_delta,
 			const std::vector<DanceClockTarget>& a_targets,
 			bool a_reassert = true);
@@ -63,10 +60,6 @@ namespace VE
 		float                                 elapsed{ 0.0f };
 		float                                 retryTimer{ 0.0f };
 		int                                   retriesLeft{ 0 };
-		// Characters that have had a live clocked dance clip at least once
-		// this session; only they are eligible for priority re-assert.
-		std::unordered_set<const void*>       everClocked{};
-		std::unordered_map<const void*, float> lastReassert{};
 	};
 
 	// Thread-safe snapshot consumed by the VEDanceToken OAR condition, which

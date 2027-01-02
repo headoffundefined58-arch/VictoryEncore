@@ -2,6 +2,7 @@
 
 #include "LDACamera.h"
 #include "Platform.h"
+#include "SMFMenu.h"
 
 #include <windows.h>
 
@@ -578,7 +579,13 @@ namespace VE
 
 	void LDACameraController::Update(float a_delta, float a_musicTime)
 	{
+		(void)a_delta;
 		if (!active) return;
+		// While an ImGui/Scaleform menu is open, do not re-assert the camera
+		// state or rewrite the pose: menu close otherwise triggers a one-frame
+		// state fight (camera twitch). The pose resumes on the next frame.
+		if (SMFMenu::IsMainMenuOpen()) return;
+		if (auto* ui = RE::UI::GetSingleton(); ui && ui->IsShowingMenus()) return;
 		RE::NiPoint3 pos{};
 		RE::NiQuaternion look = QuatIdentity();
 		float poseFov = 60.0f;

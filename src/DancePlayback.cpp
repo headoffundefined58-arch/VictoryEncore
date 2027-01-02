@@ -2,6 +2,7 @@
 
 #include "DancePlayback.h"
 #include "LDAAnimationClock.h"
+#include "SMFMenu.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -48,6 +49,10 @@ namespace VE
 	void DancePlayback::KickIdle(RE::Actor* a_actor)
 	{
 		if (!a_actor || a_actor->IsDead()) return;
+		// Never force an animation-graph reset while the SMF ImGui menu is
+		// open: the resulting ArmorAttachEvent re-enters hdtSMP64's TBB frame
+		// sync and triggers std::system_error(resource deadlock would occur).
+		if (SMFMenu::IsMainMenuOpen()) return;
 		// OAR caches condition results per actor; clearing is required before
 		// IdleForceDefaultState so the DS_* submod is (re)evaluated.
 		if (auto* oar = LDAAnimationClock::Get().OARApi()) {
@@ -73,8 +78,6 @@ namespace VE
 		elapsed = 0.0f;
 		retryTimer = 0.0f;
 		retriesLeft = kMaxRetries;
-		everClocked.clear();
-		lastReassert.clear();
 		for (const auto& handle : a_performers) {
 			if (handle.get()) {
 				performers.push_back(handle);
@@ -123,33 +126,16 @@ namespace VE
 			}
 			return;
 		}
-		// Priority guard: no external graph state may evict the dance while
-		// the show runs. Re-assert any dancer whose live clocked clip was lost
-		// (short cooldown), and keep trying for any dancer that never clocked
-		// after the initial bounded retries.
-		if (!a_reassert || elapsed < 1.5f || a_targets.empty()) return;
-		constexpr float kReassertCooldown = 0.6f;
-		constexpr float kLateStartRetry = 1.5f;
-		const auto clocked = clock.ClockedCharacters();
-		for (const auto& target : a_targets) {
-			if (!target.character) continue;
-			if (clocked.contains(target.character)) {
-				everClocked.insert(target.character);
-				continue;
-			}
-			const bool needsKick = everClocked.contains(target.character) || elapsed >= 3.0f;
-			if (!needsKick) continue;
-			auto* actor = target.actor.get();
-			if (!actor || actor->IsDead()) continue;
-			const auto it = lastReassert.find(target.character);
-			const float cooldown = everClocked.contains(target.character)
-				? kReassertCooldown : kLateStartRetry;
-			if (it != lastReassert.end() && elapsed - it->second < cooldown) continue;
-			lastReassert[target.character] = elapsed;
-			KickIdle(actor);
-			spdlog::info("[VictoryEncore] OAR dance priority re-assert on '{}' (token={})",
-				actor->GetName(), token);
-		}
+		// Priority guard: refresh the published trigger snapshot so OAR's
+		// VEDanceToken condition stays armed. NEVER send IdleForceDefaultState
+		// after the dance has started: a forced graph reset mid-show emits
+		// equipment/ArmorAttachEvent into hdtSMP64's TBB frame sync while it
+		// waits on its own task group (std::system_error "resource deadlock
+		// would occur" -> uncaught C++ exception -> CTD). The initial kick and
+		// bounded early retries above are the only graph resets needed.
+		(void)a_targets;
+		if (!a_reassert) return;
+		DanceTrigger::Publish(token, performers);
 	}
 
 	void DancePlayback::Stop()
@@ -172,8 +158,6 @@ namespace VE
 		retryTimer = 0.0f;
 		retriesLeft = 0;
 		performers.clear();
-		everClocked.clear();
-		lastReassert.clear();
 	}
 
 	namespace DanceTrigger

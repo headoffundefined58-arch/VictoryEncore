@@ -1444,7 +1444,7 @@ namespace VE
 	void Showcase::HandleSceneHotkeys(float a_delta)
 	{
 		const bool sceneActive = phase != Phase::kIdle || previewMode;
-		if (!sceneActive) {
+		if (!sceneActive || SMFMenu::IsMainMenuOpen()) {
 			spaceWasDown = false;
 			return;
 		}
@@ -1664,18 +1664,26 @@ namespace VE
 		// showcase music goes silent after ~0.8 s.
 		LDAAudio::Get().Update();
 
-		// Menu actions are ignored while a show/preview runs: nothing outside
-		// the Space key may cancel or alter the performance.
-		const bool showActive = phase != Phase::kIdle || previewMode;
-		if (!showActive) {
-			if (const int request = pendingPreviewRequest.exchange(0, std::memory_order_acq_rel);
-				request != 0) {
-				if (request < 0) {
-					StopPreview();
-				} else {
-					PreviewSong(request);
-				}
+		// Selecting a dance in SMF auto-closes its main menu on the next
+		// update tick. Preview mutations (unequip, animation graph, camera)
+		// must never overlap an open ImGui menu: the equipment/attach events
+		// can re-enter hdtSMP64's TBB frame sync and throw a std::system_error
+		// deadlock, and menu close re-asserts the camera and makes it twitch.
+		const bool justClosedMenu = SMFMenu::CloseMainMenuIfRequested();
+		const bool menuOpen = SMFMenu::IsMainMenuOpen();
+		const bool performanceActive = phase != Phase::kIdle || previewMode;
+
+		// Preview requests also switch songs while a preview is running;
+		// defer them until the menu is closed and no victory show is active.
+		if (!menuOpen && !justClosedMenu && phase == Phase::kIdle) {
+			const int request = pendingPreviewRequest.exchange(0, std::memory_order_acq_rel);
+			if (request != 0) {
+				if (previewMode) StopPreview();
+				if (request > 0) PreviewSong(request);
 			}
+		}
+
+		if (!performanceActive) {
 			if (pendingDismiss.exchange(false, std::memory_order_acq_rel)) {
 				DismissDancers();
 			}
@@ -1699,7 +1707,7 @@ namespace VE
 				}
 			}
 		} else {
-			pendingPreviewRequest.store(0, std::memory_order_release);
+			if (!menuOpen) pendingPreviewRequest.store(0, std::memory_order_release);
 			pendingDismiss.store(false, std::memory_order_release);
 			pendingFormationSlot.store(-1, std::memory_order_release);
 			pendingActorAction.store(0, std::memory_order_release);

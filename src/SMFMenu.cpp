@@ -91,6 +91,10 @@ namespace VE
 			std::string       g_nowPlaying{};
 			std::atomic<bool> g_nowPlayingActive{ false };
 			std::atomic<double> g_nowPlayingUntil{ 0.0 };
+			std::atomic<bool> g_closeMenuRequested{ false };
+			bool              g_closeMenuExport{ false };
+			bool (*g_closeMainMenu)() = nullptr;
+			void* (*g_getMainWindow)() = nullptr;
 			std::int64_t      g_hudId{ 0 };
 			int               g_dancerIndex{ 0 };
 
@@ -131,6 +135,9 @@ namespace VE
 				a_api.endChild        = Resolve<decltype(Api::endChild)>("igEndChild");
 				a_api.registerHud     = Resolve<decltype(Api::registerHud)>("RegisterHudElement");
 				a_api.unregisterHud   = Resolve<decltype(Api::unregisterHud)>("UnregisterHudElement");
+				g_closeMainMenu = Resolve<bool (*)()>("CloseMainMenu");
+				g_getMainWindow = Resolve<void* (*)()>("GetMainWindow");
+				g_closeMenuExport = g_closeMainMenu != nullptr;
 				return a_api.Ready();
 			}
 
@@ -229,6 +236,7 @@ namespace VE
 								if (g_api.selectable(label.c_str(), activeToken == songs[i].token,
 										0, Vec2{ 0.0f, 0.0f })) {
 									Showcase::Get().RequestPreview(songs[i].token);
+									RequestCloseMainMenu();
 								}
 							}
 							g_api.endChild();
@@ -245,6 +253,7 @@ namespace VE
 						if (g_api.selectable(label.c_str(), activeToken == songs[i].token,
 								0, Vec2{ 0.0f, 0.0f })) {
 							Showcase::Get().RequestPreview(songs[i].token);
+							RequestCloseMainMenu();
 						}
 					}
 				}
@@ -520,6 +529,31 @@ namespace VE
 			const bool active = a_title && *a_title;
 			g_nowPlayingUntil.store(active ? NowSeconds() + 3.0 : 0.0, std::memory_order_release);
 			g_nowPlayingActive.store(active, std::memory_order_release);
+		}
+
+		void RequestCloseMainMenu() noexcept
+		{
+			g_closeMenuRequested.store(true, std::memory_order_release);
+		}
+
+		bool IsMainMenuOpen() noexcept
+		{
+			// SMF 3.x GetMainWindow() returns WindowInterface* whose first
+			// member is std::atomic<bool> IsOpen (offset 0).
+			if (!g_getMainWindow) return false;
+			const auto* window = static_cast<const std::atomic<bool>*>(g_getMainWindow());
+			return window && window->load(std::memory_order_acquire);
+		}
+
+		bool CloseMainMenuIfRequested()
+		{
+			if (!g_closeMenuRequested.exchange(false, std::memory_order_acq_rel)) return false;
+			if (!g_closeMenuExport || !g_closeMainMenu || !IsMainMenuOpen()) return false;
+			const bool closed = g_closeMainMenu();
+			const bool gone = !IsMainMenuOpen();
+			spdlog::info("[VictoryEncore] SMF main menu auto-closed after dance selection: {}",
+				closed && gone);
+			return gone;
 		}
 
 		void FlushIfDirty()
