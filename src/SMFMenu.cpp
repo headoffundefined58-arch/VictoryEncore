@@ -548,11 +548,25 @@ namespace VE
 		bool CloseMainMenuIfRequested()
 		{
 			if (!g_closeMenuRequested.exchange(false, std::memory_order_acq_rel)) return false;
-			if (!g_closeMenuExport || !g_closeMainMenu || !IsMainMenuOpen()) return false;
+			if (!g_closeMenuExport || !g_closeMainMenu) {
+				spdlog::warn("[VictoryEncore] SMF main menu close unavailable "
+				             "(export={})", g_closeMenuExport != nullptr);
+				return false;
+			}
+			if (!IsMainMenuOpen()) return false;
 			const bool closed = g_closeMainMenu();
-			const bool gone = !IsMainMenuOpen();
-			spdlog::info("[VictoryEncore] SMF main menu auto-closed after dance selection: {}",
-				closed && gone);
+			// Render presence lags a real close by the full 250 ms window
+			// (the menu's last frame is still "recent"). Reset the marker;
+			// if the menu is genuinely still open, the next RenderPage
+			// refreshes it immediately and the poll below proves it.
+			g_lastMenuRenderMs.store(0, std::memory_order_release);
+			bool gone = !IsMainMenuOpen();
+			for (int i = 0; !gone && i < 8; ++i) {
+				::Sleep(30);
+				gone = !IsMainMenuOpen();
+			}
+			spdlog::info("[VictoryEncore] SMF main menu auto-closed: call={} gone={} "
+			             "(export={})", closed, gone, g_closeMenuExport != nullptr);
 			return gone;
 		}
 

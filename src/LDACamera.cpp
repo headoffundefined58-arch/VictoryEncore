@@ -37,6 +37,20 @@ namespace
 	GetRotFn g_originalRotation{ nullptr };
 	GetTrnFn g_originalTranslation{ nullptr };
 
+	// Self-calibrated position field. Some engine / third-party paths read
+	// the FreeCameraState's own position fields directly instead of calling
+	// the GetTranslation virtual, so the pose must be written there too.
+	// The offset is found at install time by asking the ORIGINAL
+	// GetTranslation for the state's current position and scanning the
+	// state's memory for that exact float triple - no hard-coded layout
+	// guesses. 0 = disabled (calibration failed; vtable hooks only).
+	std::size_t g_posFieldOffset{ 0 };
+
+	// Diagnostics clocks (music-time based, rate-limits the skip warnings
+	// and the pose heartbeat).
+	float g_lastSkipLog{ -100.0f };
+	float g_lastBeatLog{ -100.0f };
+
 	std::mutex g_poseLock{};
 	RE::NiPoint3     g_posePos{};
 	RE::NiQuaternion g_poseRot{};
@@ -177,6 +191,38 @@ namespace
 			(info.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
 	}
 
+	// Locates the FreeCameraState's native position field by asking the
+	// ORIGINAL GetTranslation for the state's current position and scanning
+	// the state's own memory for that exact float triple. Self-calibrating:
+	// no hard-coded layout guesses, and it bails out cleanly when the state
+	// sits at the origin (zero triple would be ambiguous).
+	void TryCalibratePosField(RE::TESCameraState* a_state, GetTrnFn a_originalTrn)
+	{
+		if (g_posFieldOffset != 0 || !a_state || !a_originalTrn) return;
+		RE::NiPoint3 cur{};
+		a_originalTrn(a_state, cur);
+		if (std::abs(cur.x) + std::abs(cur.y) + std::abs(cur.z) < 1.0f) {
+			spdlog::info("[VictoryEncore] free camera position field calibration deferred "
+			             "(state at origin)");
+			return;
+		}
+		auto* base = reinterpret_cast<const std::byte*>(a_state);
+		for (std::size_t off = 0x20; off + sizeof(float) * 3 <= 0x58; off += 4) {
+			float f0 = 0.0f, f1 = 0.0f, f2 = 0.0f;
+			std::memcpy(&f0, base + off, 4);
+			std::memcpy(&f1, base + off + 4, 4);
+			std::memcpy(&f2, base + off + 8, 4);
+			if (f0 == cur.x && f1 == cur.y && f2 == cur.z) {
+				g_posFieldOffset = off;
+				spdlog::info("[VictoryEncore] free camera position field found at 0x{:X} "
+				             "(engine pos {:.0f},{:.0f},{:.0f})", off, cur.x, cur.y, cur.z);
+				return;
+			}
+		}
+		spdlog::warn("[VictoryEncore] free camera position field not found in state memory; "
+		             "relying on vtable hooks only");
+	}
+
 	RE::TESCameraState* FreeState()
 	{
 		auto* cached = g_freeState.load(std::memory_order_acquire);
@@ -258,6 +304,7 @@ namespace
 		}
 		g_originalRotation = reinterpret_cast<GetRotFn>(originals[0]);
 		g_originalTranslation = reinterpret_cast<GetTrnFn>(originals[1]);
+		TryCalibratePosField(state, g_originalTranslation);
 		g_hooksInstalled.store(true, std::memory_order_release);
 		spdlog::info("[VictoryEncore] FreeCameraState ownership hooks installed (slots {}/{})",
 			kRotationSlot, kTranslationSlot);
@@ -436,6 +483,9 @@ namespace VE
 		cam->allowAutoVanityMode = false;
 		cam->idleTimer = 0.0f;
 		cam->SetState(freeState);
+		if (g_posFieldOffset == 0) {
+			TryCalibratePosField(freeState, g_originalTranslation);
+		}
 		g_owned.store(true, std::memory_order_release);
 		return true;
 	}
@@ -479,6 +529,17 @@ namespace VE
 			g_posePos = a_worldPos;
 			g_poseRot = rot;
 			g_poseValid = true;
+		}
+		// Second publication channel: some engine / third-party paths read
+		// the FreeCameraState's position fields directly instead of going
+		// through the (hooked) GetTranslation virtual. The offset was found
+		// at runtime by calibration, never assumed.
+		if (g_posFieldOffset != 0) {
+			auto* state = FreeState();
+			if (state) {
+				std::memcpy(reinterpret_cast<std::byte*>(state) + g_posFieldOffset,
+					&a_worldPos.x, sizeof(float) * 3);
+			}
 		}
 		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
 			if (a_fov > 10.0f && a_fov < 130.0f) cam->worldFOV = a_fov;
@@ -651,8 +712,25 @@ namespace VE
 		// While an ImGui/Scaleform menu is open, do not re-assert the camera
 		// state or rewrite the pose: menu close otherwise triggers a one-frame
 		// state fight (camera twitch). The pose resumes on the next frame.
-		if (SMFMenu::IsMainMenuOpen()) return;
-		if (auto* ui = RE::UI::GetSingleton(); ui && ui->IsShowingMenus()) return;
+		// Diagnostics: a menu that stays open during a running show parks the
+		// camera at the free state's origin, so surface it loudly.
+		if (SMFMenu::IsMainMenuOpen()) {
+			if (a_musicTime - g_lastSkipLog >= 2.0f) {
+				g_lastSkipLog = a_musicTime;
+				spdlog::warn("[VictoryEncore] camera pose suspended: SMF menu still open "
+				             "(music {:.1f}s) - the show runs without a camera",
+					a_musicTime);
+			}
+			return;
+		}
+		if (auto* ui = RE::UI::GetSingleton(); ui && ui->IsShowingMenus()) {
+			if (a_musicTime - g_lastSkipLog >= 2.0f) {
+				g_lastSkipLog = a_musicTime;
+				spdlog::warn("[VictoryEncore] camera pose suspended: UI menu showing "
+				             "(music {:.1f}s)", a_musicTime);
+			}
+			return;
+		}
 		RE::NiPoint3 pos{};
 		RE::NiQuaternion look = QuatIdentity();
 		float poseFov = 60.0f;
@@ -666,6 +744,15 @@ namespace VE
 		} else {
 			const float k = 1.0f - std::exp(-a_delta * 14.0f);
 			smoothPos = smoothPos + (pos - smoothPos) * k;
+		}
+		if (a_musicTime - g_lastBeatLog >= 2.0f) {
+			g_lastBeatLog = a_musicTime;
+			auto* actor = subject.get();
+			const RE::NiPoint3 stage = actor ? actor->GetPosition() : RE::NiPoint3{};
+			spdlog::info("[VictoryEncore] camera heartbeat: t={:.1f}s stage=({:.0f},{:.0f},{:.0f}) "
+			             "target=({:.0f},{:.0f},{:.0f}) published=({:.0f},{:.0f},{:.0f}) posField=0x{:X}",
+				a_musicTime, stage.x, stage.y, stage.z,
+				pos.x, pos.y, pos.z, smoothPos.x, smoothPos.y, smoothPos.z, g_posFieldOffset);
 		}
 		ApplyPose(smoothPos, look, poseFov);
 	}
