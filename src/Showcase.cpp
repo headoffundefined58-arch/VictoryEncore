@@ -370,11 +370,17 @@ namespace VE
 		spdlog::info("[VictoryEncore] killmove event table: {} entries", knownKillmoves.size());
 	}
 
+	bool ShowcasePlayerKillIntercept(RE::Actor* a_player, RE::Actor* a_attacker)
+	{
+		return Showcase::Get().NotifyPlayerDefeated(a_player, a_attacker);
+	}
+
 	void Showcase::ResolveForms()
 	{
 		humanoidKeyword = RE::TESForm::LookupByEditorID<RE::BGSKeyword>("ActorTypeHumanoid");
 		LDAAnimationClock::Get().SetOAR(LDAAnimationClock::Get().OARApi());
 		LDAAnimationClock::Get().Install();
+		ParticipantGuard::Get().InstallPlayerKillIntercept(&ShowcasePlayerKillIntercept);
 		if (!sink) {
 			sink = new AnimEventSink();
 			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
@@ -723,6 +729,17 @@ namespace VE
 		return race->HasKeywordString("ActorTypeHumanoid");
 	}
 
+	// A "powerful" unit: level >= player level + configured gap. Defeating
+	// one qualifies the encounter for the victory encore even when the
+	// hostile group is small (solo boss fights count as victories).
+	bool Showcase::IsPowerfulEnemy(const RE::Actor* a_enemy, const RE::Actor* a_player) const
+	{
+		const auto& cfg = Settings::Get();
+		if (!a_enemy || !a_player || cfg.strongEnemyLevelGap <= 0) return false;
+		return static_cast<int>(a_enemy->GetLevel()) >=
+			static_cast<int>(a_player->GetLevel()) + cfg.strongEnemyLevelGap;
+	}
+
 	bool Showcase::HasActiveHostile(RE::Actor* a_center, float a_radius) const
 	{
 		if (!a_center) return false;
@@ -802,6 +819,8 @@ namespace VE
 		recentActions.clear();
 		roster.clear();
 		killCount = 0;
+		rosterPeak = 0;
+		killedStrongEnemy = false;
 		playerKills = 0;
 		playerDamage = 0.0f;
 		followerKills.clear();
@@ -833,7 +852,15 @@ namespace VE
 				EnsureSink(actor);
 			}
 		}
-		spdlog::debug("[VictoryEncore] encounter started, engaged roster={}", roster.size());
+		rosterPeak = static_cast<int>(roster.size());
+		for (const auto& handle : roster) {
+			if (auto* enemy = handle.get(); enemy && IsPowerfulEnemy(enemy, a_actor)) {
+				killedStrongEnemy = true;
+				break;
+			}
+		}
+		spdlog::info("[VictoryEncore] encounter started, engaged roster={} (peak {}) strong={}",
+			roster.size(), rosterPeak, killedStrongEnemy);
 	}
 
 	void Showcase::TrackDeaths(RE::Actor* a_actor)
@@ -847,6 +874,11 @@ namespace VE
 			}
 			if (actor->IsDead()) {
 				++killCount;
+				if (IsPowerfulEnemy(actor, RE::PlayerCharacter::GetSingleton())) {
+					killedStrongEnemy = true;
+					spdlog::info("[VictoryEncore] powerful unit defeated: '{}' (level {})",
+						actor->GetName(), actor->GetLevel());
+				}
 				lastVictim = *it;
 				it = roster.erase(it);
 				continue;
@@ -1067,7 +1099,15 @@ namespace VE
 		CaptureStageBackup();
 		// All participants become invulnerable the moment the encore starts:
 		// no damage, death, knockback, grabs, paralysis or AI/scene swap.
-		ParticipantGuard::Get().Protect(stagePerformers);
+		// In NPC mode the (defeated) player is a spectator and protected too.
+		{
+			std::vector<RE::NiPointer<RE::Actor>> guardList = stagePerformers;
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			if (npcMode && player && !player->IsDead()) {
+				guardList.emplace_back(RE::NiPointer<RE::Actor>{ player });
+			}
+			ParticipantGuard::Get().Protect(guardList);
+		}
 		// Stage options (unequip weapons, TCL, AI, HUD) are applied at the
 		// intro -> dance transition so the winner keeps their weapon drawn
 		// for the kill-replay animations during the intro.
@@ -1140,9 +1180,41 @@ namespace VE
 	void Showcase::StartNPCShowcase(RE::Actor* a_killer)
 	{
 		const auto& cfg = Settings::Get();
-		if (!cfg.npcVictory || !a_killer || !IsHumanoid(a_killer)) return;
-		if (phase != Phase::kIdle || previewMode) return;
+		if (!cfg.npcVictory || !a_killer) return;
+		if (phase != Phase::kIdle || previewMode) {
+			spdlog::info("[VictoryEncore] NPC showcase for killer '{}' skipped "
+			             "(show phase={} preview={})", a_killer->GetName(),
+				static_cast<int>(phase), previewMode);
+			return;
+		}
+		spdlog::info("[VictoryEncore] NPC victory showcase: killer='{}' takes the stage",
+			a_killer->GetName());
 		StartShowcase(a_killer, true);
+	}
+
+	bool Showcase::NotifyPlayerDefeated(RE::Actor* a_player, RE::Actor* a_attacker)
+	{
+		const auto& cfg = Settings::Get();
+		if (!cfg.npcVictory) return false;
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player || a_player != player || !a_attacker || a_attacker == player) return false;
+		if (phase != Phase::kIdle || previewMode) return false;
+		// The fatal blow never lands: the player survives and the killer NPC
+		// takes the stage for its own victory encore (kill replay of the
+		// blow that almost ended the player included when available).
+		if (auto* av = player->AsActorValueOwner()) {
+			const float base = av->GetBaseActorValue(RE::ActorValue::kHealth);
+			if (base > 0.0f) {
+				av->SetActorValue(RE::ActorValue::kHealth, std::max(base * 0.5f, 25.0f));
+			}
+		}
+		player->SetLifeState(RE::ACTOR_LIFE_STATE::kAlive);
+		EnsureSink(a_attacker);
+		spdlog::info("[VictoryEncore] player defeat intercepted: killer='{}' "
+		             "(NPC victory showcase)", a_attacker->GetName());
+		NotifyWinnerKill(a_attacker, player);
+		StartNPCShowcase(a_attacker);
+		return true;
 	}
 
 	// 1-10 person battle formation preset:
@@ -2079,13 +2151,20 @@ namespace VE
 			}
 			const bool activeHostileNear = HasActiveHostile(player, 4000.0f);
 			const bool cleared = !engagedAlive && !activeHostileNear;
-			const bool won = killCount >= cfg.minKills ||
-				(clock - lastPartyKillTime) <= 2.0f;
+			// Victory requires a real fight: a big hostile group (>=
+			// victoryMinEnemies engaged at peak) or the defeat of a powerful
+			// unit (level >= player+gap, e.g. a solo boss). Routine 1-3
+			// enemy skirmishes settle silently without an encore.
+			const bool bigFight = rosterPeak >= cfg.victoryMinEnemies;
+			const bool won = killedStrongEnemy ||
+				(bigFight && (killCount >= cfg.minKills ||
+				              (clock - lastPartyKillTime) <= 2.0f));
 			if (combatEndTimer >= cfg.victoryDelay && clock - lastVictoryBlockLog >= 3.0f) {
 				lastVictoryBlockLog = clock;
 				spdlog::info("[VictoryEncore] victory pending: cleared={} won={} kills={} (min {}) "
-				             "engagedAlive={} activeHostile={} timer={:.1f}s", cleared, won, killCount,
-					cfg.minKills, engagedAlive, activeHostileNear, combatEndTimer);
+				             "enemiesPeak={} strong={} engagedAlive={} activeHostile={} timer={:.1f}s",
+					cleared, won, killCount, cfg.minKills, rosterPeak, killedStrongEnemy,
+					engagedAlive, activeHostileNear, combatEndTimer);
 			}
 			if (cleared && won && combatEndTimer >= cfg.victoryDelay) {
 				victoryArmed = false;

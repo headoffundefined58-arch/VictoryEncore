@@ -228,40 +228,6 @@ namespace
 		if (g_originalTranslation) g_originalTranslation(a_state, a_out);
 	}
 
-	// FreeCameraState native layout (SkyrimSE 1.6.1170, from disassembly):
-	//   0x30 float position[3]   (returned by the GetTranslation virtual)
-	//   0x3C float yaw           (returned by the GetRotation virtual)
-	//   0x40 float pitch
-	// The engine composes the free camera from these fields; some call paths
-	// go through the Get* virtuals (which we hook), others read the fields
-	// directly. Writing BOTH keeps the pose authoritative on every path.
-	constexpr std::size_t kFreePosOffset = 0x30;
-	constexpr std::size_t kFreeYawOffset = 0x3C;
-	constexpr std::size_t kFreePitchOffset = 0x40;
-	// Vtable slot 6: SetRotation(const NiQuaternion&) - the engine's own
-	// quaternion -> yaw/pitch decomposer (sign conventions handled natively).
-	using FreeSetRotationFn = void (*)(RE::TESCameraState*, const RE::NiQuaternion*);
-	FreeSetRotationFn g_freeSetRotation{ nullptr };
-
-	void WriteNativePose(RE::TESCameraState* a_state, const RE::NiPoint3& a_pos,
-		const RE::NiQuaternion& a_engineRot)
-	{
-		if (!a_state) return;
-		auto* base = reinterpret_cast<std::byte*>(a_state);
-		std::memcpy(base + kFreePosOffset, &a_pos.x, sizeof(float) * 3);
-		if (g_freeSetRotation) {
-			g_freeSetRotation(a_state, &a_engineRot);
-		} else {
-			// Fallback: derive yaw/pitch ourselves (0 yaw = +Y forward,
-			// pitch positive up).
-			const RE::NiPoint3 f = RotateByQuat(a_engineRot, RE::NiPoint3{ 0.0f, 1.0f, 0.0f });
-			const float yaw = std::atan2(f.x, f.y);
-			const float pitch = std::asin((std::clamp)(f.z, -1.0f, 1.0f));
-			std::memcpy(base + kFreeYawOffset, &yaw, sizeof(float));
-			std::memcpy(base + kFreePitchOffset, &pitch, sizeof(float));
-		}
-	}
-
 	bool InstallHooks()
 	{
 		if (g_hooksInstalled.load(std::memory_order_acquire)) return true;
@@ -292,7 +258,6 @@ namespace
 		}
 		g_originalRotation = reinterpret_cast<GetRotFn>(originals[0]);
 		g_originalTranslation = reinterpret_cast<GetTrnFn>(originals[1]);
-		g_freeSetRotation = reinterpret_cast<FreeSetRotationFn>(vtable[6]);
 		g_hooksInstalled.store(true, std::memory_order_release);
 		spdlog::info("[VictoryEncore] FreeCameraState ownership hooks installed (slots {}/{})",
 			kRotationSlot, kTranslationSlot);
@@ -515,11 +480,6 @@ namespace VE
 			g_poseRot = rot;
 			g_poseValid = true;
 		}
-		// Dual-path publication: besides the Get* vtable hooks, write the
-		// FreeCameraState's native position/yaw/pitch fields directly so the
-		// pose also wins on any engine path that reads the fields without a
-		// virtual call (and after third-party hooks replaced ours).
-		WriteNativePose(FreeState(), a_worldPos, rot);
 		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
 			if (a_fov > 10.0f && a_fov < 130.0f) cam->worldFOV = a_fov;
 			if (auto* dancer = subject.get()) {

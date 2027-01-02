@@ -205,6 +205,8 @@ namespace VE
 		// are ignored and no longer written back.
 		s.enemySearchRadius = GetFloat(map, "enemysearchradius", 12000.0f);
 		s.minKills = GetInt(map, "minkills", 1);
+		s.victoryMinEnemies = std::max(1, GetInt(map, "victoryminenemies", 4));
+		s.strongEnemyLevelGap = std::max(0, GetInt(map, "strongenemylevelgap", 10));
 		s.killSegmentDuration = GetFloat(map, "killsegmentduration", 2.2f);
 		s.finisherPriority = GetBool(map, "bfinisherpriority", true);
 		s.useCorpseTarget = GetBool(map, "busecorpsetarget", false);
@@ -262,6 +264,8 @@ namespace VE
 			{ "victorydelay", fmt::format("{:.2f}", s.victoryDelay) },
 			{ "enemysearchradius", fmt::format("{:.1f}", s.enemySearchRadius) },
 			{ "minkills", std::to_string(s.minKills) },
+			{ "victoryminenemies", std::to_string(s.victoryMinEnemies) },
+			{ "strongenemylevelgap", std::to_string(s.strongEnemyLevelGap) },
 			{ "killsegmentduration", fmt::format("{:.2f}", s.killSegmentDuration) },
 			{ "bfinisherpriority", s.finisherPriority ? "1" : "0" },
 			{ "busecorpsetarget", s.useCorpseTarget ? "1" : "0" },

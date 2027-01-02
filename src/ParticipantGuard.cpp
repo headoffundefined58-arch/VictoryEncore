@@ -30,6 +30,65 @@ namespace
 	std::unordered_set<RE::Actor*>              g_protected{};
 	std::atomic<bool>                           g_active{ false };
 
+	// Permanent PlayerCharacter vtable hooks: the showcase protection and
+	// the NPC-kill interception (player defeat -> victory showcase) both go
+	// through them. Installed once at startup.
+	ParticipantGuard::PlayerKillInterceptFn g_playerKillIntercept{ nullptr };
+	HealthDamageFn g_playerHealthDamage{ nullptr };
+	KillImplFn     g_playerKillImpl{ nullptr };
+	std::atomic<bool> g_playerHooks{ false };
+
+	bool PlayerBlockDamage(RE::Actor* a_this)
+	{
+		if (!g_active.load(std::memory_order_acquire)) return false;
+		std::scoped_lock lock(g_lock);
+		return g_protected.contains(a_this);
+	}
+
+	void PlayerHealthDamageThunk(RE::Actor* a_this, RE::Actor* a_attacker, float a_damage)
+	{
+		if (PlayerBlockDamage(a_this)) return;
+		if (g_playerHealthDamage) g_playerHealthDamage(a_this, a_attacker, a_damage);
+	}
+
+	void PlayerKillImplThunk(RE::Actor* a_this, RE::Actor* a_attacker, float a_damage,
+		bool a_sendEvent, bool a_ragdoll)
+	{
+		if (PlayerBlockDamage(a_this)) return;
+		if (g_playerKillIntercept && g_playerKillIntercept(a_this, a_attacker)) return;
+		if (g_playerKillImpl) g_playerKillImpl(a_this, a_attacker, a_damage, a_sendEvent, a_ragdoll);
+	}
+
+	bool InstallPlayerHooks()
+	{
+		if (g_playerHooks.load(std::memory_order_acquire)) return true;
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player) return false;
+		auto** vtable = *reinterpret_cast<void***>(player);
+		if (!vtable) return false;
+		void* originals[2] = { vtable[kHealthDamageSlot], vtable[kKillImplSlot] };
+		for (const void* fn : originals) {
+			if (!Executable(reinterpret_cast<std::uintptr_t>(fn))) {
+				spdlog::error("[VictoryEncore] player vtable damage slots not executable");
+				return false;
+			}
+		}
+		void* ignored = nullptr;
+		if (!Platform::PatchSlot(&vtable[kHealthDamageSlot],
+				reinterpret_cast<void*>(&PlayerHealthDamageThunk), ignored)) {
+			return false;
+		}
+		if (!Platform::PatchSlot(&vtable[kKillImplSlot],
+				reinterpret_cast<void*>(&PlayerKillImplThunk), ignored)) {
+			Platform::PatchSlot(&vtable[kHealthDamageSlot], originals[0], ignored);
+			return false;
+		}
+		g_playerHealthDamage = reinterpret_cast<HealthDamageFn>(originals[0]);
+		g_playerKillImpl = reinterpret_cast<KillImplFn>(originals[1]);
+		g_playerHooks.store(true, std::memory_order_release);
+		return true;
+	}
+
 	bool Executable(std::uintptr_t a_address) noexcept
 	{
 		MEMORY_BASIC_INFORMATION info{};
@@ -195,6 +254,16 @@ namespace VE
 				if (baseHealth > 0.0f) av->SetActorValue(RE::ActorValue::kHealth, baseHealth);
 				spdlog::warn("[VictoryEncore] showcase guard: restored '{}' to life", actor->GetName());
 			}
+		}
+	}
+
+	void ParticipantGuard::InstallPlayerKillIntercept(PlayerKillInterceptFn a_fn)
+	{
+		g_playerKillIntercept = a_fn;
+		if (g_playerHooks.load(std::memory_order_acquire)) return;
+		if (InstallPlayerHooks()) {
+			spdlog::info("[VictoryEncore] player kill interception installed "
+			             "(fatal NPC blows can start the NPC victory showcase)");
 		}
 	}
 

@@ -46,6 +46,10 @@ namespace VE
 		void Reset();
 		void OnSettingsChanged();
 		void StartNPCShowcase(RE::Actor* a_killer);
+		// Player-defeat interception (ParticipantGuard): returns true when
+		// the fatal NPC blow is swallowed and the NPC victory showcase takes
+		// over; the player survives.
+		bool NotifyPlayerDefeated(RE::Actor* a_player, RE::Actor* a_attacker);
 		void PreviewSong(int a_token);
 		void StopPreview();
 		// Menu clicks run inside the input-dispatch chain; toggling the
@@ -183,6 +187,11 @@ namespace VE
 		float                                lastPartyKillTime{ -100.0f };
 		float                                lastVictoryBlockLog{ -100.0f };
 		int                                  killCount{ 0 };
+		// Victory qualification: the largest hostile roster seen this
+		// encounter (routine 1-3 enemy fights do not start the encore) and
+		// whether a "powerful" unit (level >= player+gap) was defeated.
+		int                                  rosterPeak{ 0 };
+		bool                                 killedStrongEnemy{ false };
 		std::vector<RE::NiPointer<RE::Actor>> roster{};
 		std::vector<CapturedAction>          captured{};
 		// Most recent attack/finisher event per actor, kept briefly so a

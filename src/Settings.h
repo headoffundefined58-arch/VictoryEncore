@@ -62,6 +62,13 @@ namespace VE
 		float       victoryDelay{ 1.2f };
 		float       enemySearchRadius{ 12000.0f };
 		int         minKills{ 1 };
+		// Victory encore trigger tuning: a routine skirmish (few enemies)
+		// must NOT start the encore. Normal victory needs at least
+		// victoryMinEnemies engaged hostiles; defeating a "powerful" unit
+		// (level >= player level + strongEnemyLevelGap) qualifies regardless
+		// of the enemy count. 0 disables the powerful-unit rule.
+		int         victoryMinEnemies{ 4 };
+		int         strongEnemyLevelGap{ 10 };
 		float       killSegmentDuration{ 2.2f };
 		bool        finisherPriority{ true };
 		bool        useCorpseTarget{ false };
