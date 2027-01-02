@@ -2,7 +2,6 @@
 
 #include "LDACamera.h"
 #include "Platform.h"
-#include "SMFMenu.h"
 
 #include <windows.h>
 
@@ -46,9 +45,7 @@ namespace
 	// guesses. 0 = disabled (calibration failed; vtable hooks only).
 	std::size_t g_posFieldOffset{ 0 };
 
-	// Diagnostics clocks (music-time based, rate-limits the skip warnings
-	// and the pose heartbeat).
-	float g_lastSkipLog{ -100.0f };
+	// Diagnostics clock (music-time based, rate-limits the pose heartbeat).
 	float g_lastBeatLog{ -100.0f };
 
 	std::mutex g_poseLock{};
@@ -202,8 +199,12 @@ namespace
 		RE::NiPoint3 cur{};
 		a_originalTrn(a_state, cur);
 		if (std::abs(cur.x) + std::abs(cur.y) + std::abs(cur.z) < 1.0f) {
-			spdlog::info("[VictoryEncore] free camera position field calibration deferred "
-			             "(state at origin)");
+			static bool g_deferredLogged{ false };
+			if (!g_deferredLogged) {
+				g_deferredLogged = true;
+				spdlog::info("[VictoryEncore] free camera position field calibration deferred "
+				             "(state at origin)");
+			}
 			return;
 		}
 		auto* base = reinterpret_cast<const std::byte*>(a_state);
@@ -534,9 +535,14 @@ namespace VE
 		// the FreeCameraState's position fields directly instead of going
 		// through the (hooked) GetTranslation virtual. The offset was found
 		// at runtime by calibration, never assumed.
-		if (g_posFieldOffset != 0) {
-			auto* state = FreeState();
-			if (state) {
+		auto* state = FreeState();
+		if (state) {
+			if (g_posFieldOffset == 0) {
+				// The first pose makes the state's position non-zero, which is
+				// exactly what the self-calibration needs to locate the field.
+				TryCalibratePosField(state, g_originalTranslation);
+			}
+			if (g_posFieldOffset != 0) {
 				std::memcpy(reinterpret_cast<std::byte*>(state) + g_posFieldOffset,
 					&a_worldPos.x, sizeof(float) * 3);
 			}
@@ -709,28 +715,11 @@ namespace VE
 	void LDACameraController::Update(float a_delta, float a_musicTime)
 	{
 		if (!active) return;
-		// While an ImGui/Scaleform menu is open, do not re-assert the camera
-		// state or rewrite the pose: menu close otherwise triggers a one-frame
-		// state fight (camera twitch). The pose resumes on the next frame.
-		// Diagnostics: a menu that stays open during a running show parks the
-		// camera at the free state's origin, so surface it loudly.
-		if (SMFMenu::IsMainMenuOpen()) {
-			if (a_musicTime - g_lastSkipLog >= 2.0f) {
-				g_lastSkipLog = a_musicTime;
-				spdlog::warn("[VictoryEncore] camera pose suspended: SMF menu still open "
-				             "(music {:.1f}s) - the show runs without a camera",
-					a_musicTime);
-			}
-			return;
-		}
-		if (auto* ui = RE::UI::GetSingleton(); ui && ui->IsShowingMenus()) {
-			if (a_musicTime - g_lastSkipLog >= 2.0f) {
-				g_lastSkipLog = a_musicTime;
-				spdlog::warn("[VictoryEncore] camera pose suspended: UI menu showing "
-				             "(music {:.1f}s)", a_musicTime);
-			}
-			return;
-		}
+		// Never suspend pose publication while a show is active. UI::IsShowingMenus()
+		// can stay permanently true with SKSE Menu Framework / certain HUD mods;
+		// gating on it parks FreeCameraState at the world origin (underwater blue
+		// screen). Menu-vs-camera hand-off is handled before the show starts in
+		// Showcase::CloseMainMenuIfRequested(), not by starving the pose here.
 		RE::NiPoint3 pos{};
 		RE::NiQuaternion look = QuatIdentity();
 		float poseFov = 60.0f;
