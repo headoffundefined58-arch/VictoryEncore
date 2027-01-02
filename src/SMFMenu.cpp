@@ -92,6 +92,7 @@ namespace VE
 			std::atomic<bool> g_nowPlayingActive{ false };
 			std::atomic<double> g_nowPlayingUntil{ 0.0 };
 			std::atomic<bool> g_closeMenuRequested{ false };
+			std::atomic<std::int64_t> g_lastMenuRenderMs{ 0 };
 			bool              g_closeMenuExport{ false };
 			bool (*g_closeMainMenu)() = nullptr;
 			void* (*g_getMainWindow)() = nullptr;
@@ -391,6 +392,10 @@ namespace VE
 
 			void __stdcall RenderPage()
 			{
+				// Presence marker: SMF only calls this while its main menu is
+				// open, so this is the authoritative menu-open signal (reading
+				// SMF window internals from outside is unreliable).
+				g_lastMenuRenderMs.store(static_cast<std::int64_t>(NowSeconds() * 1000.0), std::memory_order_release);
 				try {
 					if (!g_api.Ready()) return;
 					auto& cfg = Settings::Mutable();
@@ -469,12 +474,6 @@ namespace VE
 					g_api.separator();
 
 					g_api.separatorText(T(Str::DanceAndMusic));
-					// Stop preview sits at the top so the user can immediately stop
-					// after previewing a dance without scrolling back up.
-					if (Showcase::Get().IsPreviewing() &&
-						g_api.button(T(Str::StopPreview), Vec2{ -1.0f, 0.0f })) {
-						Showcase::Get().RequestStopPreview();
-					}
 					RenderMusicList();
 
 					RenderTroupe();
@@ -538,11 +537,12 @@ namespace VE
 
 		bool IsMainMenuOpen() noexcept
 		{
-			// SMF 3.x GetMainWindow() returns WindowInterface* whose first
-			// member is std::atomic<bool> IsOpen (offset 0).
-			if (!g_getMainWindow) return false;
-			const auto* window = static_cast<const std::atomic<bool>*>(g_getMainWindow());
-			return window && window->load(std::memory_order_acquire);
+			// Render-presence: RenderPage is called every frame while the SMF
+			// main menu is open and not at all when it is closed. Probing SMF
+			// window internals from outside proved unreliable, so the menu is
+			// "open" while a render frame was seen within the last 250 ms.
+			const auto last = g_lastMenuRenderMs.load(std::memory_order_acquire);
+			return last != 0 && static_cast<std::int64_t>(NowSeconds() * 1000.0) - last < 250;
 		}
 
 		bool CloseMainMenuIfRequested()

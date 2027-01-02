@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 
 namespace
@@ -227,6 +228,40 @@ namespace
 		if (g_originalTranslation) g_originalTranslation(a_state, a_out);
 	}
 
+	// FreeCameraState native layout (SkyrimSE 1.6.1170, from disassembly):
+	//   0x30 float position[3]   (returned by the GetTranslation virtual)
+	//   0x3C float yaw           (returned by the GetRotation virtual)
+	//   0x40 float pitch
+	// The engine composes the free camera from these fields; some call paths
+	// go through the Get* virtuals (which we hook), others read the fields
+	// directly. Writing BOTH keeps the pose authoritative on every path.
+	constexpr std::size_t kFreePosOffset = 0x30;
+	constexpr std::size_t kFreeYawOffset = 0x3C;
+	constexpr std::size_t kFreePitchOffset = 0x40;
+	// Vtable slot 6: SetRotation(const NiQuaternion&) - the engine's own
+	// quaternion -> yaw/pitch decomposer (sign conventions handled natively).
+	using FreeSetRotationFn = void (*)(RE::TESCameraState*, const RE::NiQuaternion*);
+	FreeSetRotationFn g_freeSetRotation{ nullptr };
+
+	void WriteNativePose(RE::TESCameraState* a_state, const RE::NiPoint3& a_pos,
+		const RE::NiQuaternion& a_engineRot)
+	{
+		if (!a_state) return;
+		auto* base = reinterpret_cast<std::byte*>(a_state);
+		std::memcpy(base + kFreePosOffset, &a_pos.x, sizeof(float) * 3);
+		if (g_freeSetRotation) {
+			g_freeSetRotation(a_state, &a_engineRot);
+		} else {
+			// Fallback: derive yaw/pitch ourselves (0 yaw = +Y forward,
+			// pitch positive up).
+			const RE::NiPoint3 f = RotateByQuat(a_engineRot, RE::NiPoint3{ 0.0f, 1.0f, 0.0f });
+			const float yaw = std::atan2(f.x, f.y);
+			const float pitch = std::asin((std::clamp)(f.z, -1.0f, 1.0f));
+			std::memcpy(base + kFreeYawOffset, &yaw, sizeof(float));
+			std::memcpy(base + kFreePitchOffset, &pitch, sizeof(float));
+		}
+	}
+
 	bool InstallHooks()
 	{
 		if (g_hooksInstalled.load(std::memory_order_acquire)) return true;
@@ -257,6 +292,7 @@ namespace
 		}
 		g_originalRotation = reinterpret_cast<GetRotFn>(originals[0]);
 		g_originalTranslation = reinterpret_cast<GetTrnFn>(originals[1]);
+		g_freeSetRotation = reinterpret_cast<FreeSetRotationFn>(vtable[6]);
 		g_hooksInstalled.store(true, std::memory_order_release);
 		spdlog::info("[VictoryEncore] FreeCameraState ownership hooks installed (slots {}/{})",
 			kRotationSlot, kTranslationSlot);
@@ -479,6 +515,11 @@ namespace VE
 			g_poseRot = rot;
 			g_poseValid = true;
 		}
+		// Dual-path publication: besides the Get* vtable hooks, write the
+		// FreeCameraState's native position/yaw/pitch fields directly so the
+		// pose also wins on any engine path that reads the fields without a
+		// virtual call (and after third-party hooks replaced ours).
+		WriteNativePose(FreeState(), a_worldPos, rot);
 		if (auto* cam = RE::PlayerCamera::GetSingleton()) {
 			if (a_fov > 10.0f && a_fov < 130.0f) cam->worldFOV = a_fov;
 			if (auto* dancer = subject.get()) {
@@ -514,6 +555,39 @@ namespace VE
 		             "samples={} duration={:.2f}s fov={:.0f} (camera locked to dancer)",
 			a_subject->GetName(), presetTrack.Valid(), presetTrack.samples.size(),
 			presetTrack.duration, presetTrack.fov);
+	}
+
+	// Hard safety net for the shot: no authored sample, bad pack or fallback
+	// may ever place the camera away from the dancer. Horizontal distance is
+	// clamped to the stage, Z is clamped above/below the dancer, and if the
+	// authored orientation looks further than ~75 deg away from the dancer
+	// the shot is re-aimed at the dancer's chest.
+	void SanitizeShot(const RE::NiPoint3& a_stage, RE::NiPoint3& a_pos,
+		RE::NiQuaternion& a_lookDir)
+	{
+		constexpr float kMaxHorizontal = 700.0f;
+		constexpr float kMinAbove = 96.0f;
+		constexpr float kMaxAbove = 420.0f;
+		constexpr float kReAimDot = 0.25f;
+
+		RE::NiPoint3 d = a_pos - a_stage;
+		const float horiz = std::sqrt(d.x * d.x + d.y * d.y);
+		if (horiz > kMaxHorizontal && horiz > 1e-3f) {
+			const float s = kMaxHorizontal / horiz;
+			a_pos.x = a_stage.x + d.x * s;
+			a_pos.y = a_stage.y + d.y * s;
+		}
+		a_pos.z = (std::clamp)(a_pos.z, a_stage.z - kMinAbove, a_stage.z + kMaxAbove);
+
+		const RE::NiPoint3 chest = a_stage + RE::NiPoint3{ 0.0f, 0.0f, 96.0f };
+		RE::NiPoint3 toDancer = chest - a_pos;
+		if (toDancer.Length() > 1e-3f) {
+			toDancer = Norm(toDancer);
+			const RE::NiPoint3 fwd = RotateByQuat(a_lookDir, RE::NiPoint3{ 0.0f, 1.0f, 0.0f });
+			if (Norm(fwd).Dot(toDancer) < kReAimDot) {
+				a_lookDir = LookQuat(toDancer, RE::NiPoint3{ 0.0f, 0.0f, 1.0f });
+			}
+		}
 	}
 
 	bool LDACameraController::ComputeShowcasePose(float a_time, RE::NiPoint3& a_pos,
@@ -560,6 +634,7 @@ namespace VE
 					a_lookDir = QuatUnit(QuatMul(stageRot, localLook));
 					const float fov = presetTrack.fov;
 					a_fov = (fov > 15.0f && fov < 120.0f) ? fov : 60.0f;
+					SanitizeShot(stage, a_pos, a_lookDir);
 					return true;
 				}
 				spdlog::warn("[VictoryEncore] camera sample {:.2f}s is off-stage (dist={:.0f}); "
@@ -576,6 +651,7 @@ namespace VE
 			stage.y + std::cos(ang) * kOrbitRadius, stage.z + kOrbitHeight };
 		a_lookDir = LookQuat(center - a_pos, RE::NiPoint3{ 0.0f, 0.0f, 1.0f });
 		a_fov = 60.0f;
+		SanitizeShot(stage, a_pos, a_lookDir);
 		return true;
 	}
 

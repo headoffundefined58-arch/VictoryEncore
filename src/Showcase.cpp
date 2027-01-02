@@ -106,13 +106,16 @@ namespace VE
 					sc.NotifyWinnerKill(killer, player);
 					sc.StartNPCShowcase(killer);
 				} else if (dying && killer && killer != dying) {
-					const bool hostile = dying->IsHostileToActor(player) ||
-						killer->IsHostileToActor(dying) ||
-						(killer->IsPlayerTeammate() && dying->IsInCombat());
-					if (hostile) {
+					// Hostility queries on the dying actor are unreliable at
+					// death time (flags already cleared), which silently
+					// dropped every kill and left the intro without replays.
+					// IsInCombat lingers past death, so use it as the anchor.
+					const bool combatRelated = dying->IsInCombat() ||
+						dying->IsHostileToActor(player) || killer->IsHostileToActor(dying);
+					if (combatRelated) {
 						sc.NotifyWinnerKill(killer, dying);
 					}
-					if (hostile && (killer == player || killer->IsPlayerTeammate())) {
+					if (combatRelated && (killer == player || killer->IsPlayerTeammate())) {
 						sc.NotifyPartyKill(killer);
 					}
 					if (killer != player && killer->IsPlayerTeammate() &&
@@ -882,6 +885,14 @@ namespace VE
 		if (source.empty()) {
 			for (const auto& c : captured) {
 				if (c.performer.get() == winner.get()) source.push_back(c);
+			}
+		}
+		// Last resort: any captured action performed by an enabled winner
+		// (teammates / allied NPCs). A party-side kill animation is always
+		// better than an intro without a replay.
+		if (source.empty()) {
+			for (const auto& c : captured) {
+				if (IsEnabledWinner(c.performer.get())) source.push_back(c);
 			}
 		}
 		if (source.empty()) {
