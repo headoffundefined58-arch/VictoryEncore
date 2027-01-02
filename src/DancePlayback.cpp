@@ -2,7 +2,6 @@
 
 #include "DancePlayback.h"
 #include "LDAAnimationClock.h"
-#include "SMFMenu.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -49,16 +48,16 @@ namespace VE
 	void DancePlayback::KickIdle(RE::Actor* a_actor)
 	{
 		if (!a_actor || a_actor->IsDead()) return;
-		// Never force an animation-graph reset while the SMF ImGui menu is
-		// open: the resulting ArmorAttachEvent re-enters hdtSMP64's TBB frame
-		// sync and triggers std::system_error(resource deadlock would occur).
-		if (SMFMenu::IsMainMenuOpen()) return;
-		// OAR caches condition results per actor; clearing is required before
-		// IdleForceDefaultState so the DS_* submod is (re)evaluated.
-		if (auto* oar = LDAAnimationClock::Get().OARApi()) {
-			oar->ClearConditionStateData(a_actor);
-		}
+		// Do not gate on SMFMenu::IsMainMenuOpen(): a false positive leaves
+		// OAR's cached condition stale and the actor stuck in vanilla idle.
+		// The menu-close gate lives in Showcase::OnFrame before any preview
+		// or dance starts, so KickIdle only runs when a show is launching
+		// or ending.
+		auto* oar = LDAAnimationClock::Get().OARApi();
+		if (oar) oar->ClearConditionStateData(a_actor);
 		a_actor->NotifyAnimationGraph(RE::BSFixedString(kDanceResetEvent));
+		spdlog::info("[VictoryEncore] dance kick: '{}' (OAR condition cleared={}, "
+		             "token={})", a_actor->GetName(), oar != nullptr, token);
 	}
 
 	void DancePlayback::Start(const std::vector<RE::NiPointer<RE::Actor>>& a_performers, int a_token)

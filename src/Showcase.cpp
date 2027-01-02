@@ -94,30 +94,30 @@ namespace VE
 		RE::BSEventNotifyControl ProcessEvent(const RE::TESDeathEvent* a_event,
 			RE::BSTEventSource<RE::TESDeathEvent>*) override
 		{
-			if (a_event && a_event->dead && a_event->actorKiller.get()) {
-				auto* dying = a_event->actorDying.get() ? a_event->actorDying.get()->As<RE::Actor>() : nullptr;
-				auto* killer = a_event->actorKiller.get()->As<RE::Actor>();
-				auto* player = RE::PlayerCharacter::GetSingleton();
-				Showcase& sc = Showcase::Get();
-				if (a_event->actorDying.get() == player && killer && killer != player &&
-					Settings::Get().npcVictory) {
+			if (!a_event) return RE::BSEventNotifyControl::kContinue;
+			auto* dying = a_event->actorDying.get() ? a_event->actorDying.get()->As<RE::Actor>() : nullptr;
+			auto* killer = a_event->actorKiller.get() ? a_event->actorKiller.get()->As<RE::Actor>() : nullptr;
+			// Do not gate on `dead` or actorKiller: Skyrim fires TESDeathEvent
+			// during the dying transition with `dead` unset and actorKiller
+			// frequently null, which previously dropped every kill and left
+			// the intro with no replay (segments=0). GetKiller() is the
+			// reliable fallback once the kill has been committed.
+			if (!killer && dying) killer = dying->GetKiller();
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			Showcase& sc = Showcase::Get();
+			if (dying) {
+				spdlog::info("[VictoryEncore] death event: dying='{}' killer='{}' dead={} inCombat={}",
+					dying->GetName(), killer ? killer->GetName() : "(none)",
+					a_event->dead, dying->IsInCombat());
+			}
+			if (dying && killer && killer != dying) {
+				if (dying == player && killer != player && Settings::Get().npcVictory) {
 					// NPC winner: record the killer's kill animation first so
 					// the intro replays it, then start the NPC showcase.
-					sc.NotifyWinnerKill(killer, player);
+					sc.NotifyDeathFallback(player, killer);
 					sc.StartNPCShowcase(killer);
-				} else if (dying && killer && killer != dying) {
-					// Hostility queries on the dying actor are unreliable at
-					// death time (flags already cleared), which silently
-					// dropped every kill and left the intro without replays.
-					// IsInCombat lingers past death, so use it as the anchor.
-					const bool combatRelated = dying->IsInCombat() ||
-						dying->IsHostileToActor(player) || killer->IsHostileToActor(dying);
-					if (combatRelated) {
-						sc.NotifyWinnerKill(killer, dying);
-					}
-					if (combatRelated && (killer == player || killer->IsPlayerTeammate())) {
-						sc.NotifyPartyKill(killer);
-					}
+				} else {
+					sc.NotifyDeathFallback(dying, killer);
 					if (killer != player && killer->IsPlayerTeammate() &&
 						Settings::Get().followerVictory) {
 						sc.NotifyFollowerKill(killer);
@@ -522,14 +522,17 @@ namespace VE
 	{
 		if (!a_event || !*a_event) return false;
 		const std::string low = Lower(a_event);
-		static const char* kPrefixes[] = {
-			"attackstart", "attackhit", "attackrelease", "attackpowerstart",
-			"attackpowerrelease", "attackspinstart", "attackspinrelease",
-			"bowrelease", "bowdrawrelease", "crossbowrelease", "castspell", "spellcast",
-			"weaponswing", "meleeattack", "dualwield"
+		// Match any attack-related animation graph event, not just a fixed
+		// list of vanilla prefixes: combat mods (OAR/CGO/etc.) emit names
+		// like "Attack", "Swing", "PowerAttack", "2HMAttack", "Cast", etc.
+		// Missed events left `recentActions` / `captured` empty and silently
+		// disabled the intro kill replay.
+		static const char* kTokens[] = {
+			"attack", "swing", "melee", "slash", "thrust", "bash",
+			"cast", "spell", "bow", "crossbow", "kill", "finisher", "strike"
 		};
-		for (const char* p : kPrefixes) {
-			if (StartsWith(low, p)) return true;
+		for (const char* t : kTokens) {
+			if (low.find(t) != std::string::npos) return true;
 		}
 		return false;
 	}
@@ -613,6 +616,12 @@ namespace VE
 		if (a_performer->IsPlayerTeammate()) {
 			lastFollowerKiller = RE::NiPointer<RE::Actor>{ a_performer };
 		}
+		static float g_lastCaptureLog{ -100.0f };
+		if (clock - g_lastCaptureLog >= 5.0f) {
+			g_lastCaptureLog = clock;
+			spdlog::info("[VictoryEncore] captured {}: '{}' from '{}' (total {})",
+				finisher ? "finisher" : "attack", name, a_performer->GetName(), captured.size());
+		}
 		spdlog::debug("[VictoryEncore] captured {}: {} ({})",
 			finisher ? "finisher" : "attack", name, a_performer->GetName());
 	}
@@ -637,7 +646,7 @@ namespace VE
 				return;
 			}
 		}
-		const auto window = 4.5f;
+		const auto window = 8.0f;
 		const CapturedAction* finisher = nullptr;
 		const CapturedAction* latest = nullptr;
 		for (const auto& c : recentActions) {
@@ -649,14 +658,21 @@ namespace VE
 			if (!latest || c.timestamp > latest->timestamp) latest = &c;
 		}
 		const CapturedAction* best = finisher ? finisher : latest;
-		if (!best) {
-			spdlog::info("[VictoryEncore] winner kill by '{}' on '{}': no attack event captured",
-				a_killer->GetName(), a_victim->GetName());
-			return;
-		}
 		CapturedAction item;
-		item.event = best->event;
-		item.finisher = best->finisher;
+		if (best) {
+			item.event = best->event;
+			item.finisher = best->finisher;
+		} else {
+			// No graph event was captured for this killer (e.g. a scripted
+			// kill or a combat mod that emits no vanilla Attack* tag). Queue a
+			// generic attack so the intro still attempts a replay on the
+			// winner instead of silently skipping the whole replay phase.
+			item.event = "AttackRelease";
+			item.finisher = false;
+			spdlog::info("[VictoryEncore] winner kill by '{}' on '{}': no attack event "
+			             "captured; using generic '{}' replay",
+				a_killer->GetName(), a_victim->GetName(), item.event);
+		}
 		item.kill = true;
 		item.timestamp = clock;
 		item.holder = RE::NiPointer<RE::Actor>{ a_killer };
@@ -675,8 +691,37 @@ namespace VE
 			captured.push_back(std::move(item));
 		}
 		spdlog::info("[VictoryEncore] winner kill recorded: winner='{}' victim='{}' event='{}'{}",
-			a_killer->GetName(), a_victim->GetName(), best->event,
-			best->finisher ? " (killmove)" : "");
+			a_killer->GetName(), a_victim->GetName(), item.event,
+			item.finisher ? " (killmove)" : "");
+	}
+
+	void Showcase::NotifyDeathFallback(RE::Actor* a_dying, RE::Actor* a_killer)
+	{
+		if (!a_dying || !a_killer || a_dying == a_killer) return;
+		// Both TESDeathEvent and the corpse scan can observe the same death.
+		// First one wins, so the kill is attributed and replayed only once.
+		if (!processedDeaths.insert(a_dying->GetFormID()).second) return;
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		// Hostility on the dying actor may already be cleared at death;
+		// IsInCombat lingers and is the reliable combat anchor.
+		const bool combatRelated = a_dying->IsInCombat() ||
+			a_killer->IsInCombat() ||
+			a_dying->IsHostileToActor(player) ||
+			a_killer->IsHostileToActor(a_dying);
+		if (!combatRelated) return;
+		NotifyWinnerKill(a_killer, a_dying);
+		if (a_killer == player || a_killer->IsPlayerTeammate()) {
+			// Mirror NotifyPartyKill's bookkeeping without touching killCount
+			// (the corpse scan owns that tally, so no double counting).
+			lastPartyKillTime = clock;
+			lastPartyKiller = RE::NiPointer<RE::Actor>{ a_killer };
+			victoryArmed = true;
+			combatEndTimer = 0.0f;
+			if (a_killer == player) ++playerKills;
+			else ++followerKills[a_killer->GetFormID()];
+			spdlog::info("[VictoryEncore] death attributed: killer='{}' victim='{}' captured={}",
+				a_killer->GetName(), a_dying->GetName(), captured.size());
+		}
 	}
 
 	void Showcase::NotifyFollowerKill(RE::Actor* a_follower)
@@ -825,6 +870,7 @@ namespace VE
 		playerDamage = 0.0f;
 		followerKills.clear();
 		followerDamage.clear();
+		processedDeaths.clear();
 		lastVictim.reset();
 		playerEngaged = false;
 		engagedFollowers.clear();
@@ -874,6 +920,12 @@ namespace VE
 			}
 			if (actor->IsDead()) {
 				++killCount;
+				// Corpse-scan fallback: if TESDeathEvent never delivered a
+				// killer (or wasn't dispatched at all), attribute the kill
+				// here so the intro replay still has the winner's animation.
+				if (auto* killer = actor->GetKiller()) {
+					NotifyDeathFallback(actor, killer);
+				}
 				if (IsPowerfulEnemy(actor, RE::PlayerCharacter::GetSingleton())) {
 					killedStrongEnemy = true;
 					spdlog::info("[VictoryEncore] powerful unit defeated: '{}' (level {})",
@@ -1542,6 +1594,10 @@ namespace VE
 				}
 			}
 		}
+		spdlog::info("[VictoryEncore] dance stage: song='{}' token={} submod='{}' "
+		             "performers={} graphCharacters={} duration={:.2f}s",
+			currentSong->title, currentSong->token, currentSong->oarSubmod,
+			stagePerformers.size(), characters.size(), songDuration);
 		++danceEpoch;
 		LDAAnimationClock::Get().Start(danceEpoch, characters, currentSong->oarSubmod,
 			songDuration);
@@ -1693,6 +1749,7 @@ namespace VE
 		npcMode = false;
 		// Clear pending encounter state so the next battle can arm cleanly.
 		victoryArmed = false;
+		processedDeaths.clear();
 		roster.clear();
 		playerEngaged = false;
 		engagedFollowers.clear();
@@ -2000,9 +2057,11 @@ namespace VE
 		if ((previewMode || phase != Phase::kIdle) && clock - lastHeartbeat >= 2.0f) {
 			lastHeartbeat = clock;
 			spdlog::info("[VictoryEncore] show tick: phase={} preview={} music={:.1f}/{:.1f}s "
-			             "clocked={} clockActive={}",
+			             "clocked={} clockChars={} clockActive={}",
 				static_cast<int>(phase), previewMode, musicTimer, songDuration,
-				LDAAnimationClock::Get().ClockedCount(), LDAAnimationClock::Get().Active());
+				LDAAnimationClock::Get().ClockedCount(),
+				LDAAnimationClock::Get().ClockedCharacters().size(),
+				LDAAnimationClock::Get().Active());
 		}
 
 		auto* player = RE::PlayerCharacter::GetSingleton();

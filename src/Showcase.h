@@ -31,6 +31,10 @@ namespace VE
 		// PlayerVictory is on, NPCs (followers / allied NPCs) when
 		// FollowerVictory or NpcVictory is on.
 		void NotifyWinnerKill(RE::Actor* a_killer, RE::Actor* a_victim);
+		// Single-entry point for a confirmed kill, fed by both TESDeathEvent
+		// and the corpse-scan fallback. Deduplicates by victim FormID so a
+		// kill is attributed once even when both paths see it.
+		void NotifyDeathFallback(RE::Actor* a_dying, RE::Actor* a_killer);
 		void NotifyFollowerKill(RE::Actor* a_follower);
 		void NotifyPartyKill(RE::Actor* a_killer);
 		// Damage attribution for the center-rights decision (TESHitEvent).
@@ -198,6 +202,7 @@ namespace VE
 		// kill can be bound to the exact animation the winner performed.
 		std::vector<CapturedAction>          recentActions{};
 		std::unordered_set<RE::Actor*>       sinkAttached{};
+		std::unordered_set<RE::FormID>       processedDeaths{};
 		RE::NiPointer<RE::Actor>             lastVictim{};
 		RE::NiPointer<RE::Actor>             lastFollowerKiller{};
 		RE::NiPointer<RE::Actor>             lastPartyKiller{};
