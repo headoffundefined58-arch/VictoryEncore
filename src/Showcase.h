@@ -272,6 +272,8 @@ namespace VE
 		void ResolveForms();
 		[[nodiscard]] const void* CharacterInstance(RE::Actor* a_actor) const;
 		[[nodiscard]] bool IsHumanoid(RE::Actor* a_actor) const;
+		// Level-gap rule: enemy level >= player level + strongEnemyLevelGap.
+		[[nodiscard]] bool IsPowerfulEnemy(const RE::Actor* a_enemy, const RE::Actor* a_player) const;
 		[[nodiscard]] bool HasActiveHostile(RE::Actor* a_center, float a_radius) const;
 		[[nodiscard]] std::vector<RE::NiPointer<RE::Actor>> CollectFollowers() const;
 		void BeginEncounter(RE::Actor* a_actor);

@@ -33,10 +33,12 @@ namespace
 	// Permanent PlayerCharacter vtable hooks: the showcase protection and
 	// the NPC-kill interception (player defeat -> victory showcase) both go
 	// through them. Installed once at startup.
-	ParticipantGuard::PlayerKillInterceptFn g_playerKillIntercept{ nullptr };
+	VE::ParticipantGuard::PlayerKillInterceptFn g_playerKillIntercept{ nullptr };
 	HealthDamageFn g_playerHealthDamage{ nullptr };
 	KillImplFn     g_playerKillImpl{ nullptr };
 	std::atomic<bool> g_playerHooks{ false };
+
+	bool Executable(std::uintptr_t a_address) noexcept;
 
 	bool PlayerBlockDamage(RE::Actor* a_this)
 	{
@@ -74,13 +76,13 @@ namespace
 			}
 		}
 		void* ignored = nullptr;
-		if (!Platform::PatchSlot(&vtable[kHealthDamageSlot],
+		if (!VE::Platform::PatchSlot(&vtable[kHealthDamageSlot],
 				reinterpret_cast<void*>(&PlayerHealthDamageThunk), ignored)) {
 			return false;
 		}
-		if (!Platform::PatchSlot(&vtable[kKillImplSlot],
+		if (!VE::Platform::PatchSlot(&vtable[kKillImplSlot],
 				reinterpret_cast<void*>(&PlayerKillImplThunk), ignored)) {
-			Platform::PatchSlot(&vtable[kHealthDamageSlot], originals[0], ignored);
+			VE::Platform::PatchSlot(&vtable[kHealthDamageSlot], originals[0], ignored);
 			return false;
 		}
 		g_playerHealthDamage = reinterpret_cast<HealthDamageFn>(originals[0]);
