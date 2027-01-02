@@ -17,6 +17,7 @@ namespace VE
 {
 	class DeathEventSink;
 	class HitEventSink;
+	class StrikeEventSink;
 
 	class Showcase
 	{
@@ -31,6 +32,9 @@ namespace VE
 		void NotifyPartyKill(RE::Actor* a_killer);
 		// Damage attribution for the center-rights decision (TESHitEvent).
 		void AddHitDamage(RE::Actor* a_cause, RE::Actor* a_target, float a_damage);
+		// Animation-graph timestamps for attack / killmove starts: used only
+		// to cut the screen-replay clip to the winning side's lethal blow.
+		void RecordStrikeEvent(const char* a_event, RE::Actor* a_actor);
 		// Mid-dance pull: configured dance partners that were not on stage at
 		// showcase start are pulled into the formation ring while dancing.
 		void PullDancePartners();
@@ -128,6 +132,15 @@ namespace VE
 		float                                lastMusicPos{ 0.0f };
 		float                                introEnd{ 0.0f };
 		float                                songDuration{ 0.0f };
+		// Music time of the choreography's beat 0. 0 for dance-package music
+		// (its clip is authored for the whole track, intro included); for
+		// custom music it is the beat-aligned post-intro cut-in so the dance
+		// enters on the first body beat and the intro is never mistaken for
+		// the dance start beat.
+		float                                danceStartOffset{ 0.0f };
+		float                                beatPeriod{ 0.0f };
+		float                                beatPhase{ 0.0f };
+		bool                                 beatGridValid{ false };
 
 		bool                                 victoryArmed{ false };
 		float                                combatEndTimer{ 0.0f };
@@ -199,6 +212,19 @@ namespace VE
 		bool                                 controlsLocked{ false };
 		bool                                 spaceWasDown{ false };
 
+		// Recent attack / killmove starts (QPC time) used to delimit the
+		// lethal blow that becomes the intro screen replay.
+		struct StrikeMark
+		{
+			RE::FormID  actor{ 0 };
+			double      time{ 0.0 };
+			bool        killmove{ false };
+			std::string event{};
+		};
+		std::vector<StrikeMark>               strikeMarks{};
+		std::unordered_set<RE::FormID>        strikeSinkForms{};
+		std::unordered_set<std::string>       knownKillmoves{};
+
 		DeathEventSink*                      deathSink{ nullptr };
 		HitEventSink*                        hitSink{ nullptr };
 
@@ -219,6 +245,10 @@ namespace VE
 		[[nodiscard]] std::vector<RE::NiPointer<RE::Actor>> CollectFollowers() const;
 		void BeginEncounter(RE::Actor* a_actor);
 		void TrackDeaths(RE::Actor* a_actor);
+		void LoadStrikeTables();
+		void EnsureStrikeSink(RE::Actor* a_actor);
+		void MarkFatalBlowFor(RE::Actor* a_killer, double a_now);
+		[[nodiscard]] float DanceTime() const noexcept;
 		void StartShowcase(RE::Actor* a_winner, bool a_npcMode);
 		void StartShowcaseGroup(const std::vector<RE::Actor*>& a_winners, bool a_npcMode);
 		void AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors,

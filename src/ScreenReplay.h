@@ -8,10 +8,23 @@ namespace VE::ScreenReplay
 	// quietly without affecting the game.
 	void Install();
 
-	// Freezes the most recent seconds of recorded frames as the kill-replay
-	// clip and shows the dark screen + replay footage overlay until
-	// EndIntroReplay() is called. a_introDuration is the intended span of the
-	// intro (the clip is played in slow motion across it).
+	// QPC seconds — the same timebase the frame ring is stamped with.
+	[[nodiscard]] double Now();
+
+	// Marks the winning side's fatal blow (QPC timestamps). Only frames in
+	// [a_start, a_end] become the intro replay: the lethal attack / killmove
+	// itself, never the earlier fight. The render thread freezes the window as
+	// soon as a_end has been recorded (or ClampPendingClip() cuts it short).
+	void MarkFatalBlow(double a_start, double a_end, const char* a_label = nullptr);
+	// Closes a pending fatal-blow window at the current time; call before the
+	// scene is swapped (teleport / overlay) so no unrelated frames leak in.
+	void ClampPendingClip();
+	void ClearFatalBlow();
+
+	// Starts the darkened intro overlay on the frozen fatal clip. The clip is
+	// mapped onto the whole intro span: its playback duration equals
+	// a_introDuration seconds (slowed down when it is shorter, trimmed from
+	// the front when longer, never sped up).
 	void BeginIntroReplay(float a_introDuration);
 
 	// Advances the replay playhead (seconds since the intro started).
@@ -23,6 +36,6 @@ namespace VE::ScreenReplay
 	// True when the capture pipeline is running (diagnostics).
 	[[nodiscard]] bool Available();
 
-	// Length in seconds of the frozen replay clip.
+	// Length in seconds of the frozen replay clip (0 until it is frozen).
 	[[nodiscard]] float ClipSeconds();
 }

@@ -18,35 +18,42 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <vector>
 
-// Screen-space kill replay: a ring buffer of the last ~7 s of rendered frames
-// is recorded on the render thread inside the IDXGISwapChain::Present hook.
-// When the victory encore triggers, the clip is frozen and played back as a
-// slow-motion inset over a darkened screen for the duration of the intro.
-// This replaces the old "re-send the captured animation event" approach,
-// which never produced any visible replay (those events are graph outputs,
-// not inputs).
+// Screen-space fatal-blow replay.
+//
+// A ring buffer of the last ~7 s of rendered frames is recorded on the render
+// thread inside the IDXGISwapChain::Present hook (GPU downscale to 384x216,
+// read back at 30 fps). During combat the game thread marks the winning
+// side's lethal attack / killmove window (QPC timestamps); once its end has
+// been recorded the render thread freezes exactly those frames as the replay
+// clip. When the victory encore triggers, the clip is shown over a fully
+// darkened screen (hiding the dancers) for the whole intro, mapped so its
+// on-screen duration equals the intro duration. At intro end the overlay is
+// removed and the normal (lit, camera-on-dancer) view resumes.
 namespace
 {
 	constexpr UINT kCapW = 384;
 	constexpr UINT kCapH = 216;
 	constexpr std::size_t kFrameBytes = static_cast<std::size_t>(kCapW) * kCapH * 4;
 	constexpr int kRingFrames = 210; // ~7 s at 30 fps
-	constexpr double kClipSeconds = 6.0;
+	constexpr double kFallbackSeconds = 2.5;
 	constexpr double kCaptureInterval = 1.0 / 30.0;
 
 	using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 	PresentFn g_originalPresent{ nullptr };
 	std::atomic<bool> g_hooked{ false };
-	std::atomic<bool> g_available{ false };
 
 	// ---- game-thread <-> render-thread state -----------------------------
-	std::atomic<int>   g_mode{ 0 };          // 0 = record, 1 = replay overlay
+	std::atomic<int>   g_mode{ 0 };          // 0 = record, 1 = darkened replay overlay
 	std::atomic<float> g_introDur{ 1.0f };
 	std::atomic<float> g_playT{ 0.0f };
+	std::atomic<float> g_clipSecondsPub{ 0.0f };
+	std::atomic<bool>  g_clipReadyPub{ false };
 
 	double NowSeconds()
 	{
@@ -67,12 +74,25 @@ namespace
 	double                    g_ringTimes[kRingFrames]{};
 	double                    g_lastCapture{ 0.0 };
 
-	// ---- clip (owned by the render thread) --------------------------------
-	bool          g_clipReady{ false };
-	int           g_clipFirst{ 0 };
-	int           g_clipCount{ 0 };
-	std::vector<double> g_clipRel{};
-	double        g_clipLength{ 0.0 };
+	// ---- fatal-blow request (written by game thread, read by render) ------
+	std::mutex  g_reqMutex;
+	std::uint64_t g_reqGen{ 0 };
+	bool        g_reqActive{ false };
+	bool        g_reqTaken{ false };
+	double      g_reqStart{ 0.0 };
+	double      g_reqEnd{ 0.0 };
+	std::string g_reqLabel{};
+
+	// ---- frozen clip (owned by the render thread) -------------------------
+	struct FatalClip
+	{
+		bool                 ready{ false };
+		std::vector<std::uint8_t> data{};  // count * kFrameBytes (RGBA8)
+		std::vector<double>  rel{};        // seconds from the first frame
+		double               length{ 0.0 };
+		int                  count{ 0 };
+	};
+	FatalClip g_fatal{};
 
 	struct ParamsCb
 	{
@@ -111,9 +131,9 @@ namespace
 	};
 
 	Pipeline g_pl{};
-	int      g_seenMode{ 0 }; // render-thread mirror of g_mode (edge detection)
-
-	void ResetReplayState();
+	int      g_seenMode{ 0 };   // render-thread mirror of g_mode
+	bool     g_fallbackTried{ false };
+	std::uint64_t g_seenGen{ 0 };
 
 	const char* kShaderSrc = R"(
 cbuffer Params : register(b0)
@@ -480,61 +500,121 @@ float4 PSMain(VSOut i) : SV_Target
 		}
 	}
 
-	// Freezes the tail of the ring buffer (up to kClipSeconds) as the replay.
-	void BuildClip()
+	void ReleaseFatalClip()
 	{
-		g_clipReady = false;
-		if (g_ringCount < 4 || g_ring.size() != static_cast<std::size_t>(kRingFrames) * kFrameBytes) {
-			return;
-		}
-		const int newest = (g_ringNext - 1 + kRingFrames) % kRingFrames;
-		const double tEnd = g_ringTimes[newest];
-		int count = 0;
-		int first = newest;
-		for (int i = 0; i < g_ringCount; ++i) {
-			const int idx = (newest - i + kRingFrames) % kRingFrames;
-			if (tEnd - g_ringTimes[idx] > kClipSeconds && count > 0) break;
-			first = idx;
-			++count;
-		}
-		g_clipFirst = first;
-		g_clipCount = count;
-		const double tStart = g_ringTimes[first];
-		g_clipRel.assign(static_cast<std::size_t>(count), 0.0);
-		for (int i = 0; i < count; ++i) {
-			const int idx = (first + i) % kRingFrames;
-			g_clipRel[static_cast<std::size_t>(i)] = g_ringTimes[idx] - tStart;
-		}
-		g_clipLength = (std::max)(0.05, g_clipRel.back());
+		g_fatal = FatalClip{};
 		g_pl.uploadedFrame = -1;
-		g_clipReady = true;
-		spdlog::info("[VictoryEncore] replay clip captured: {} frames / {:.2f}s (last frame age {:.2f}s)",
-			count, g_clipLength, (std::max)(0.0, NowSeconds() - tEnd));
+		g_clipReadyPub.store(false, std::memory_order_release);
+		g_clipSecondsPub.store(0.0f, std::memory_order_release);
 	}
 
-	void UploadFrame(int a_clipIndex)
+	// Copies the ring frames whose timestamps fall inside [a_start, a_end]
+	// into the frozen clip (independent of the ring, which keeps rotating).
+	bool FreezeRingRange(double a_start, double a_end, const char* a_reason)
 	{
-		if (a_clipIndex < 0 || a_clipIndex >= g_clipCount) return;
-		const int ringIdx = (g_clipFirst + a_clipIndex) % kRingFrames;
-		if (ringIdx == g_pl.uploadedFrame) return;
+		if (g_ringCount < 2 || g_ring.size() != static_cast<std::size_t>(kRingFrames) * kFrameBytes) {
+			spdlog::warn("[VictoryEncore] replay clip unavailable: frame ring is empty ({})", a_reason);
+			return false;
+		}
+		const int firstStored = (g_ringCount == kRingFrames) ? g_ringNext : 0;
+		std::vector<int> picked;
+		picked.reserve(static_cast<std::size_t>(g_ringCount));
+		for (int i = 0; i < g_ringCount; ++i) {
+			const int idx = (firstStored + i) % kRingFrames;
+			const double t = g_ringTimes[idx];
+			if (t + 1e-6 < a_start || t - 1e-6 > a_end) continue;
+			picked.push_back(idx);
+		}
+		if (picked.size() < 2) {
+			spdlog::warn("[VictoryEncore] replay clip: no frames in [{:.2f}, {:.2f}]s ({} frame(s))",
+				a_start, a_end, picked.size());
+			return false;
+		}
+		const double t0 = g_ringTimes[picked.front()];
+		const double t1 = g_ringTimes[picked.back()];
+		ReleaseFatalClip();
+		g_fatal.data.assign(picked.size() * kFrameBytes, 0);
+		g_fatal.rel.assign(picked.size(), 0.0);
+		for (std::size_t i = 0; i < picked.size(); ++i) {
+			std::memcpy(g_fatal.data.data() + i * kFrameBytes,
+				g_ring.data() + static_cast<std::size_t>(picked[i]) * kFrameBytes, kFrameBytes);
+			g_fatal.rel[i] = g_ringTimes[picked[i]] - t0;
+		}
+		g_fatal.count = static_cast<int>(picked.size());
+		g_fatal.length = (std::max)(0.05, t1 - t0);
+		g_fatal.ready = true;
+		g_pl.uploadedFrame = -1;
+		g_clipSecondsPub.store(static_cast<float>(g_fatal.length), std::memory_order_release);
+		g_clipReadyPub.store(true, std::memory_order_release);
+		spdlog::info("[VictoryEncore] replay clip frozen ({}): {} frames / {:.2f}s "
+		             "[{:.2f}, {:.2f}]s",
+			a_reason, g_fatal.count, g_fatal.length, a_start, a_end);
+		return true;
+	}
+
+	// Render thread: drop stale clips on a new request / clear, and freeze the
+	// pending fatal-blow window as soon as its end time has been rendered.
+	void PollFatalClip(double a_now)
+	{
+		bool build = false;
+		bool drop = false;
+		double s = 0.0;
+		double e = 0.0;
+		std::string label;
+		{
+			std::scoped_lock lock(g_reqMutex);
+			if (g_reqGen != g_seenGen) {
+				g_seenGen = g_reqGen;
+				drop = true;
+			}
+			if (g_reqActive && !g_reqTaken && a_now >= g_reqEnd) {
+				g_reqTaken = true;
+				build = true;
+				s = g_reqStart;
+				e = g_reqEnd;
+				label = g_reqLabel;
+			}
+		}
+		if (drop || build) {
+			if (g_fatal.ready) ReleaseFatalClip();
+		}
+		if (build && !g_fatal.ready) {
+			FreezeRingRange(s, e, label.empty() ? "fatal blow" : label.c_str());
+		}
+	}
+
+	bool HasUnfrozenRequest()
+	{
+		std::scoped_lock lock(g_reqMutex);
+		return g_reqActive && !g_reqTaken;
+	}
+
+	void UploadFatalFrame(int a_index)
+	{
+		if (a_index < 0 || a_index >= g_fatal.count) return;
+		if (a_index == g_pl.uploadedFrame) return;
+		if (g_fatal.data.size() < static_cast<std::size_t>(a_index + 1) * kFrameBytes) return;
 		auto* ctx = g_pl.context;
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (SUCCEEDED(ctx->Map(g_pl.videoTex, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) && mapped.pData) {
-			const std::uint8_t* src = g_ring.data() + static_cast<std::size_t>(ringIdx) * kFrameBytes;
+			const std::uint8_t* src = g_fatal.data.data() + static_cast<std::size_t>(a_index) * kFrameBytes;
 			auto* dst = static_cast<std::uint8_t*>(mapped.pData);
 			for (UINT y = 0; y < kCapH; ++y) {
 				std::memcpy(dst + static_cast<std::size_t>(y) * mapped.RowPitch,
 					src + static_cast<std::size_t>(y) * kCapW * 4, kCapW * 4);
 			}
 			ctx->Unmap(g_pl.videoTex, 0);
-			g_pl.uploadedFrame = ringIdx;
+			g_pl.uploadedFrame = a_index;
 		}
 	}
 
-	// Darkened screen + slow-motion replay inset on the current back buffer.
+	// Opaque darkened stage (hides the dancers) + the fatal-blow replay inset.
+	// The clip is mapped across the whole intro: its on-screen span equals the
+	// intro duration, slowed down when shorter (never sped up: a clip longer
+	// than the intro is trimmed from its head so its final blow stays).
 	void DrawOverlay(IDXGISwapChain* a_swap)
 	{
-		if (!g_pl.ok || !a_swap || !g_clipReady || g_clipCount <= 0) return;
+		if (!g_pl.ok || !a_swap) return;
 		ID3D11Texture2D* bb = nullptr;
 		if (!EnsureBackbuffer(a_swap, &bb)) return;
 		ID3D11RenderTargetView* bbRTV = nullptr;
@@ -562,36 +642,41 @@ float4 PSMain(VSOut i) : SV_Target
 		ID3D11SamplerState* samp = g_pl.sampler;
 		ctx->PSSetSamplers(0, 1, &samp);
 
-		// 1. screen darkness
-		DrawQuad(ctx, -1.0f, 1.0f, 1.0f, -1.0f, g_pl.whiteSRV, 0.0f, 0.0f, 0.0f, 0.80f);
+		// 1. Full black: the stage stays dark during the intro so the
+		//    dancers underneath are completely hidden.
+		DrawQuad(ctx, -1.0f, 1.0f, 1.0f, -1.0f, g_pl.whiteSRV, 0.0f, 0.0f, 0.0f, 1.0f);
 
-		// 2. replay footage (16:9 inset, slow motion mapped onto the intro)
-		const float introDur = (std::max)(0.05f, g_introDur.load(std::memory_order_relaxed));
-		const float playT = (std::min)((std::max)(g_playT.load(std::memory_order_relaxed), 0.0f), introDur);
-		float rate = static_cast<float>(g_clipLength) / introDur;
-		if (rate < 0.15f) rate = 0.15f;
-		if (rate > 1.0f) rate = 1.0f;
-		float t = playT * rate;
-		if (t > static_cast<float>(g_clipLength)) t = static_cast<float>(g_clipLength);
-		int frame = 0;
-		while (frame + 1 < g_clipCount && g_clipRel[static_cast<std::size_t>(frame + 1)] <= t) ++frame;
-		UploadFrame(frame);
+		// 2. Fatal-blow replay inset, mapped onto the whole intro span.
+		if (g_fatal.ready && g_fatal.count > 0) {
+			const float introDur = (std::max)(0.05f, g_introDur.load(std::memory_order_relaxed));
+			const float playT = (std::min)((std::max)(g_playT.load(std::memory_order_relaxed), 0.0f), introDur);
+			const double clipLen = g_fatal.length;
+			const double startOffset = clipLen > introDur ? clipLen - introDur : 0.0;
+			const double span = clipLen - startOffset; // <= introDur
+			double t = startOffset + static_cast<double>(playT) * (span / introDur);
+			t = (std::clamp)(t, 0.0, clipLen);
+			const auto it = std::upper_bound(g_fatal.rel.begin(), g_fatal.rel.end(), t + 1e-6);
+			int frame = static_cast<int>(it - g_fatal.rel.begin()) - 1;
+			if (frame < 0) frame = 0;
+			if (frame >= g_fatal.count) frame = g_fatal.count - 1;
+			UploadFatalFrame(frame);
 
-		float vw = W * 0.66f;
-		float vh = vw * 9.0f / 16.0f;
-		if (vh > H * 0.74f) {
-			vh = H * 0.74f;
-			vw = vh * 16.0f / 9.0f;
+			float vw = W * 0.72f;
+			float vh = vw * 9.0f / 16.0f;
+			if (vh > H * 0.80f) {
+				vh = H * 0.80f;
+				vw = vh * 16.0f / 9.0f;
+			}
+			const float px0 = (W - vw) * 0.5f;
+			const float py0 = (H - vh) * 0.44f;
+			const float px1 = px0 + vw;
+			const float py1 = py0 + vh;
+			const float nx0 = px0 / W * 2.0f - 1.0f;
+			const float nx1 = px1 / W * 2.0f - 1.0f;
+			const float nyTop = 1.0f - py0 / H * 2.0f;
+			const float nyBot = 1.0f - py1 / H * 2.0f;
+			DrawQuad(ctx, nx0, nyTop, nx1, nyBot, g_pl.videoSRV, 1.0f, 1.0f, 1.0f, 1.0f);
 		}
-		const float px0 = (W - vw) * 0.5f;
-		const float py0 = (H - vh) * 0.42f;
-		const float px1 = px0 + vw;
-		const float py1 = py0 + vh;
-		const float nx0 = px0 / W * 2.0f - 1.0f;
-		const float nx1 = px1 / W * 2.0f - 1.0f;
-		const float nyTop = 1.0f - py0 / H * 2.0f;
-		const float nyBot = 1.0f - py1 / H * 2.0f;
-		DrawQuad(ctx, nx0, nyTop, nx1, nyBot, g_pl.videoSRV, 1.0f, 1.0f, 1.0f, 1.0f);
 
 		ID3D11ShaderResourceView* nullSrv = nullptr;
 		ctx->PSSetShaderResources(0, 1, &nullSrv);
@@ -617,19 +702,36 @@ float4 PSMain(VSOut i) : SV_Target
 					}
 					dev->Release();
 					if (g_pl.ok) {
+						const double now = NowSeconds();
 						const int mode = g_mode.load(std::memory_order_acquire);
 						if (mode != g_seenMode) {
 							g_seenMode = mode;
-							ResetReplayState();
+							g_pl.uploadedFrame = -1;
+							g_fallbackTried = false;
 						}
 						if (mode == 0) {
-							const double now = NowSeconds();
+							PollFatalClip(now);
 							if (now - g_lastCapture >= kCaptureInterval) {
 								g_lastCapture = now;
 								CaptureFrame(a_swap, now);
 							}
 						} else {
-							if (!g_clipReady) BuildClip();
+							PollFatalClip(now);
+							if (!g_fatal.ready) {
+								if (HasUnfrozenRequest()) {
+									// Tail of the fatal blow is still rendering: keep
+									// recording until the window can be frozen.
+									if (now - g_lastCapture >= kCaptureInterval) {
+										g_lastCapture = now;
+										CaptureFrame(a_swap, now);
+									}
+									PollFatalClip(NowSeconds());
+								} else if (!g_fallbackTried) {
+									g_fallbackTried = true;
+									FreezeRingRange(now - kFallbackSeconds, now + 1.0,
+										"fallback (no fatal blow marked)");
+								}
+							}
 							DrawOverlay(a_swap);
 						}
 					}
@@ -737,16 +839,6 @@ float4 PSMain(VSOut i) : SV_Target
 		::DestroyWindow(hwnd);
 		::UnregisterClassW(wc.lpszClassName, wc.hInstance);
 	}
-
-	void ResetReplayState()
-	{
-		g_clipReady = false;
-		g_clipCount = 0;
-		g_clipFirst = 0;
-		g_clipLength = 0.0;
-		g_clipRel.clear();
-		g_pl.uploadedFrame = -1;
-	}
 }
 
 namespace VE::ScreenReplay
@@ -756,7 +848,6 @@ namespace VE::ScreenReplay
 		static std::once_flag once;
 		std::call_once(once, [] {
 			InstallHooks();
-			g_available.store(g_hooked.load(std::memory_order_acquire), std::memory_order_release);
 			if (!g_hooked.load(std::memory_order_acquire)) {
 				spdlog::warn("[VictoryEncore] kill replay: IDXGISwapChain::Present hook unavailable; "
 				             "screen replay disabled");
@@ -767,6 +858,11 @@ namespace VE::ScreenReplay
 		});
 	}
 
+	double Now()
+	{
+		return NowSeconds();
+	}
+
 	bool Available()
 	{
 		return g_hooked.load(std::memory_order_acquire);
@@ -774,7 +870,41 @@ namespace VE::ScreenReplay
 
 	float ClipSeconds()
 	{
-		return static_cast<float>(kClipSeconds);
+		return g_clipSecondsPub.load(std::memory_order_acquire);
+	}
+
+	void MarkFatalBlow(double a_start, double a_end, const char* a_label)
+	{
+		if (!g_hooked.load(std::memory_order_acquire)) return;
+		if (!std::isfinite(a_start) || !std::isfinite(a_end) || a_end <= a_start) return;
+		std::scoped_lock lock(g_reqMutex);
+		++g_reqGen;
+		g_reqActive = true;
+		g_reqTaken = false;
+		g_reqStart = a_start;
+		g_reqEnd = a_end;
+		g_reqLabel = a_label ? a_label : "";
+	}
+
+	void ClampPendingClip()
+	{
+		if (!g_hooked.load(std::memory_order_acquire)) return;
+		const double cap = NowSeconds();
+		std::scoped_lock lock(g_reqMutex);
+		if (g_reqActive && !g_reqTaken && g_reqEnd > cap) {
+			g_reqEnd = cap;
+		}
+	}
+
+	void ClearFatalBlow()
+	{
+		std::scoped_lock lock(g_reqMutex);
+		++g_reqGen;
+		g_reqActive = false;
+		g_reqTaken = false;
+		g_reqStart = 0.0;
+		g_reqEnd = 0.0;
+		g_reqLabel.clear();
 	}
 
 	void BeginIntroReplay(float a_introDuration)
@@ -783,10 +913,10 @@ namespace VE::ScreenReplay
 		g_introDur.store((std::max)(0.1f, a_introDuration), std::memory_order_relaxed);
 		if (g_mode.load(std::memory_order_acquire) != 1) {
 			g_playT.store(0.0f, std::memory_order_relaxed);
-			// g_clipReady is reset on the render thread when the mode flips:
-			// mark it with an atomic handshake through g_mode change below.
 			g_mode.store(1, std::memory_order_release);
 		}
+		spdlog::info("[VictoryEncore] intro screen replay armed: dark overlay + fatal clip for {}s intro",
+			a_introDuration);
 	}
 
 	void SetIntroTime(float a_seconds)
@@ -797,7 +927,8 @@ namespace VE::ScreenReplay
 	void EndIntroReplay()
 	{
 		// The render thread notices the mode change on the next Present and
-		// clears the clip before resuming ring-buffer recording.
+		// stops drawing the overlay (the frozen clip is kept until the next
+		// fatal blow or ClearFatalBlow).
 		g_mode.store(0, std::memory_order_release);
 	}
 }

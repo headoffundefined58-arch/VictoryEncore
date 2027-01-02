@@ -276,6 +276,66 @@ namespace
 		return bestBPM;
 	}
 
+	// Autocorrelation BPM + phase on a sub-range only. The dance groove is
+	// measured on the body [a_begin, a_end), never on the intro: free-form,
+	// rubato or differently-pulsed intros otherwise pull the estimated
+	// period and smear the phase, and intro hits get mistaken for the dance
+	// start beat. Returns 0 when no reliable pulse is found.
+	float EstimateBPMRange(const std::vector<float>& a_onsets, float a_hop,
+		std::size_t a_begin, std::size_t a_end, float& a_phaseFrames)
+	{
+		a_phaseFrames = 0.0f;
+		if (a_end <= a_begin) return 0.0f;
+		const std::size_t len = a_end - a_begin;
+		if (len < 60) return 0.0f;
+		double mean = 0.0;
+		for (std::size_t i = a_begin; i < a_end; ++i) mean += a_onsets[i];
+		mean /= static_cast<double>(len);
+		if (mean <= 1e-8) return 0.0f;
+		std::vector<double> centered(len);
+		double var = 0.0;
+		for (std::size_t j = 0; j < len; ++j) {
+			centered[j] = a_onsets[a_begin + j] - mean;
+			var += centered[j] * centered[j];
+		}
+		var /= static_cast<double>(len);
+		if (var <= 1e-12) return 0.0f;
+		const int minLag = std::max(2, static_cast<int>(60.0f / (180.0f * a_hop)));
+		const int maxLag = std::min(static_cast<int>(len / 4),
+			static_cast<int>(60.0f / (70.0f * a_hop)) + 1);
+		int bestLag = 0;
+		double bestNorm = 0.0;
+		for (int lag = minLag; lag <= maxLag; ++lag) {
+			const std::size_t l = static_cast<std::size_t>(lag);
+			if (len <= l + 20) continue;
+			const std::size_t count = len - l;
+			double acc = 0.0;
+			for (std::size_t j = 0; j < count; ++j) {
+				acc += centered[j] * centered[j + l];
+			}
+			const double corr = acc / static_cast<double>(count) / var;
+			const float bpm = 60.0f / (static_cast<float>(lag) * a_hop);
+			const double weight = (bpm >= 90.0f && bpm <= 160.0f) ? 1.08 : 1.0;
+			if (corr * weight > bestNorm) {
+				bestNorm = corr * weight;
+				bestLag = lag;
+			}
+		}
+		if (bestLag == 0 || bestNorm < 0.12) return 0.0f;
+		const float bestPeriod = static_cast<float>(bestLag);
+		double sx = 0.0, sy = 0.0;
+		for (std::size_t j = 0; j < len; ++j) {
+			const float theta = static_cast<float>(j) / bestPeriod * kTwoPi;
+			const float v = a_onsets[a_begin + j];
+			sx += v * std::cos(theta);
+			sy += v * std::sin(theta);
+		}
+		float phaseLocal = static_cast<float>(std::atan2(sy, sx) / kTwoPi) * bestPeriod;
+		if (phaseLocal < 0.0f) phaseLocal += bestPeriod;
+		a_phaseFrames = static_cast<float>(a_begin) + phaseLocal;
+		return 60.0f / (static_cast<float>(bestLag) * a_hop);
+	}
+
 	// Snap a detected structural transition to the nearest strong onset within
 	// +/- 0.25 s so dance/camera hits land on the audible downbeat.
 	std::size_t SnapToOnset(std::size_t a_idx, const std::vector<float>& a_onsets,
@@ -738,6 +798,77 @@ namespace VE
 		out.duration = duration;
 		out.bpm = bpm;
 		out.beatAligned = aligned;
+
+		// ---- dance beat grid (body only) ---------------------------------
+		// Fit the beat grid to the post-intro body [introIdx, bodyEnd) and
+		// explicitly exclude the intro. The intro may be free-form, rubato or
+		// carry its own unrelated pulse; letting it vote (the old whole-track
+		// estimate) smeared the phase and treated intro hits as the dance
+		// start beat. The cut-in (danceStart) is the first body beat at/just
+		// before the intro->body boundary, refined to the audible onset, so
+		// beat detection, cut-in and playback share one downbeat.
+		float gridPeriod = 0.0f;
+		float gridPhase = 0.0f;
+		bool gridValid = false;
+		float danceStart = 0.0f;
+		const std::size_t bodyEndFrame = std::min(n, outroIdx);
+		float bodyPhaseFrames = 0.0f;
+		float bodyBpm = EstimateBPMRange(onsets, kHop, introIdx, bodyEndFrame, bodyPhaseFrames);
+		if (bodyBpm <= 0.0f && introIdx > 0) {
+			bodyBpm = EstimateBPMRange(onsets, kHop, 0, n, bodyPhaseFrames);
+		}
+		if (bodyBpm > 0.0f) {
+			gridValid = true;
+			gridPeriod = 60.0f / (std::clamp)(bodyBpm, 60.0f, 200.0f);
+			gridPhase = std::fmod(bodyPhaseFrames * kHop, gridPeriod);
+			if (gridPhase < 0.0f) gridPhase += gridPeriod;
+			out.bpm = bodyBpm;
+		}
+		out.beatGridValid = gridValid;
+		out.beatPeriod = gridValid ? gridPeriod : 60.0f / (std::clamp)(bpm, 60.0f, 200.0f);
+		out.beatPhase = gridValid ? gridPhase : 0.0f;
+
+		const bool hasIntro = introIdx > 0 &&
+			static_cast<float>(introIdx) * kHop < duration - 0.25f;
+		if (gridValid && hasIntro) {
+			const float introTime = static_cast<float>(introIdx) * kHop;
+			const float tol = 0.35f * gridPeriod;
+			const float k = std::ceil((introTime - tol - gridPhase) / gridPeriod);
+			float cut = gridPhase + k * gridPeriod;
+			// Refine the grid beat to the audible hit inside +/-2 frames
+			// (<= 100 ms), weighted toward the beat-grid position.
+			const long center = std::lround(cut / kHop);
+			float bestScore = 0.0f;
+			long bestFrame = center;
+			for (long f = center - 2; f <= center + 2; ++f) {
+				if (f < 0 || f >= static_cast<long>(n)) continue;
+				const float dist = std::abs(static_cast<float>(f) - static_cast<float>(center));
+				const float score = onsets[static_cast<std::size_t>(f)] * (1.0f - 0.2f * dist);
+				if (score > bestScore) {
+					bestScore = score;
+					bestFrame = f;
+				}
+			}
+			if (bestScore > 0.0f) {
+				const float onsetTime = static_cast<float>(bestFrame) * kHop;
+				if (std::abs(onsetTime - cut) <= 0.12f) cut = onsetTime;
+			}
+			const float maxShift = (std::max)(0.35f, 0.5f * gridPeriod);
+			if (cut > 0.05f && cut < duration - 0.25f && std::abs(cut - introTime) <= maxShift) {
+				danceStart = cut;
+				out.danceStart = cut;
+				// Re-anchor the intro section end to the same downbeat so the
+				// replay window, stage lights, camera cut and dance clock all
+				// switch on one timeline.
+				if (!out.sections.empty() && out.sections.front().type == MusicSectionType::kIntro) {
+					const float oldEnd = out.sections.front().end;
+					out.sections.front().end = cut;
+					if (out.sections.size() > 1 && std::abs(out.sections[1].start - oldEnd) <= 0.01f) {
+						out.sections[1].start = cut;
+					}
+				}
+			}
+		}
 		for (const auto& s : out.sections) {
 			switch (s.type) {
 			case MusicSectionType::kIntro:
@@ -759,6 +890,14 @@ namespace VE
 			}
 		}
 
+		// The beat-aligned cut-in is the authoritative intro end: every
+		// consumer (replay window, stage lights, camera cut, dance clock)
+		// starts the dance on this downbeat.
+		if (danceStart > 0.0f) {
+			out.introEnd = danceStart;
+			out.beatAligned = true;
+		}
+
 		const float bodyF = out.sections.size() > 1
 			? MeanRange(fSmooth, introIdx, std::min(n, outroIdx)) : 0.0f;
 		const float introF = MeanRange(fSmooth, 0, introIdx);
@@ -773,9 +912,11 @@ namespace VE
 			sheet << " [" << s.start << "-" << s.end << " "
 			      << MusicSectionName(s.type) << "]";
 		}
-		spdlog::info("[VictoryEncore] music structure '{}' [{}]: duration={:.2f}s bpm={:.0f} "
-		             "introEnd={:.2f}s confidence={:.2f} aligned={}{}",
-			a_name, a_edid, out.duration, out.bpm, out.introEnd, out.confidence,
+		spdlog::info("[VictoryEncore] music structure '{}' [{}]: duration={:.2f}s bpm={:.1f} "
+		             "introEnd={:.2f}s danceStart={:.2f}s beatGrid={} period={:.3f}s "
+		             "phase={:.3f}s confidence={:.2f} aligned={}{}",
+			a_name, a_edid, out.duration, out.bpm, out.introEnd, out.danceStart,
+			out.beatGridValid, out.beatPeriod, out.beatPhase, out.confidence,
 			out.beatAligned, sheet.str().c_str());
 		return out;
 	}

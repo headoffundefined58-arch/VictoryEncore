@@ -40,6 +40,10 @@ namespace VE
 		float                   outroStart{ 0.0f };     // outro start (0 if absent)
 		float                   duration{ 0.0f };       // full track length (s)
 		float                   bpm{ 120.0f };          // detected beat rate
+		float                   beatPeriod{ 0.5f };     // seconds per beat (60 / bpm)
+		float                   beatPhase{ 0.0f };      // beat grid: beats at beatPhase + k * beatPeriod
+		float                   danceStart{ 0.0f };     // beat-aligned cut-in: first beat of the post-intro groove
+		bool                    beatGridValid{ false }; // true when the body beat grid is reliable
 		float                   confidence{ 0.0f };     // 0..1 strength of the detected structure
 		bool                    detected{ false };      // true when a real PCM WAV was analyzed
 		bool                    beatAligned{ false };

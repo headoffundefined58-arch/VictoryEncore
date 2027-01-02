@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -40,6 +41,50 @@ namespace
 	using namespace VE;
 
 	constexpr const char* kDanceResetEvent = "IdleForceDefaultState";
+	constexpr const char* kKillmoveTable = "Data\\SKSE\\Plugins\\VictoryEncore\\killmoves.txt";
+	constexpr const char* kKillmoveTableAlt = "..\\Data\\SKSE\\Plugins\\VictoryEncore\\killmoves.txt";
+
+	std::string LowerAscii(std::string a_value)
+	{
+		std::transform(a_value.begin(), a_value.end(), a_value.begin(),
+			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return a_value;
+	}
+
+	// A killmove / finisher start event. Only start tags qualify: end/stop/
+	// exit tags and sound-play graph outputs are not the attack itself.
+	bool IsKillmoveTag(const std::string& a_low, const std::unordered_set<std::string>& a_known)
+	{
+		if (a_low.empty()) return false;
+		if (a_low.rfind("soundplay.", 0) == 0) return false;
+		if (a_low.find("end") != std::string::npos || a_low.find("stop") != std::string::npos ||
+			a_low.find("exit") != std::string::npos || a_low.find("release") != std::string::npos) {
+			return false;
+		}
+		const bool token = a_low.find("killmove") != std::string::npos ||
+			a_low.find("killingblow") != std::string::npos ||
+			a_low.find("decapitat") != std::string::npos;
+		return token || a_known.contains(a_low);
+	}
+
+	// An attack / cast start event (the swing that may become the lethal blow).
+	bool IsAttackStartTag(const std::string& a_low)
+	{
+		if (a_low.empty()) return false;
+		if (a_low.rfind("soundplay.", 0) == 0 || a_low.rfind("interrupt", 0) == 0) return false;
+		if (a_low.find("stop") != std::string::npos || a_low.find("release") != std::string::npos ||
+			a_low.find("end") != std::string::npos || a_low.find("exit") != std::string::npos) {
+			return false;
+		}
+		static const char* kTokens[] = {
+			"attack", "swing", "melee", "slash", "thrust", "bash",
+			"cast", "spell", "bow", "crossbow", "kill", "finisher", "strike"
+		};
+		for (const char* t : kTokens) {
+			if (a_low.find(t) != std::string::npos) return true;
+		}
+		return false;
+	}
 
 	bool UnequipSlot(RE::Actor* a_actor, RE::TESBoundObject* a_object,
 		RE::ExtraDataList* a_extraData = nullptr)
@@ -126,6 +171,34 @@ namespace
 
 namespace VE
 {
+	// Records attack / killmove start timestamps only (the screen replay is
+	// cut from those timestamps; no animation events are ever re-sent).
+	class StrikeEventSink final : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
+	{
+	public:
+		explicit StrikeEventSink(RE::Actor* a_owner) : ownerFormID(a_owner ? a_owner->GetFormID() : 0) {}
+
+		RE::BSEventNotifyControl ProcessEvent(const RE::BSAnimationGraphEvent* a_event,
+			RE::BSTEventSource<RE::BSAnimationGraphEvent>*) override
+		{
+			if (!a_event) return RE::BSEventNotifyControl::kContinue;
+			RE::Actor* actor = nullptr;
+			if (a_event->holder) {
+				if (auto* ref = const_cast<RE::TESObjectREFR*>(a_event->holder)) {
+					actor = ref->As<RE::Actor>();
+				}
+			}
+			// BSAnimationGraphEvent::holder is frequently null on graph
+			// events; fall back to the actor this sink was attached to.
+			if (!actor) actor = RE::TESForm::LookupByID<RE::Actor>(ownerFormID);
+			if (actor) Showcase::Get().RecordStrikeEvent(a_event->tag.c_str(), actor);
+			return RE::BSEventNotifyControl::kContinue;
+		}
+
+	private:
+		RE::FormID ownerFormID{ 0 };
+	};
+
 	class DeathEventSink final : public RE::BSTEventSink<RE::TESDeathEvent>
 	{
 	public:
@@ -243,6 +316,7 @@ namespace VE
 	void Showcase::Initialize()
 	{
 		Settings::Get().Load();
+		LoadStrikeTables();
 		LDACatalog::Get().Load(Settings::Get().ldaRoot);
 		GoroshiCatalog::Get().Load();
 		ResolveForms();
@@ -339,6 +413,126 @@ namespace VE
 		lastDanceToken = 0;
 	}
 
+	void Showcase::LoadStrikeTables()
+	{
+		knownKillmoves.clear();
+		std::ifstream f(kKillmoveTable);
+		if (!f.is_open()) f.open(kKillmoveTableAlt);
+		std::string line;
+		while (std::getline(f, line)) {
+			if (!line.empty() && line.back() == '\r') line.pop_back();
+			if (!line.empty()) knownKillmoves.insert(LowerAscii(line));
+		}
+		spdlog::info("[VictoryEncore] killmove event table: {} entries", knownKillmoves.size());
+	}
+
+	void Showcase::EnsureStrikeSink(RE::Actor* a_actor)
+	{
+		if (!a_actor) return;
+		const auto id = a_actor->GetFormID();
+		if (!strikeSinkForms.insert(id).second) return;
+		auto* sink = new StrikeEventSink(a_actor);
+		if (!a_actor->AddAnimationGraphEventSink(sink)) {
+			strikeSinkForms.erase(id);
+			delete sink;
+		}
+	}
+
+	// Timestamp-only capture of attack / killmove starts. Used solely to
+	// delimit the intro replay clip to the winning side's lethal blow.
+	void Showcase::RecordStrikeEvent(const char* a_event, RE::Actor* a_actor)
+	{
+		if (!a_event || !*a_event || !a_actor) return;
+		if (phase != Phase::kIdle || previewMode) return;
+		const std::string low = LowerAscii(a_event);
+		const bool killmove = IsKillmoveTag(low, knownKillmoves);
+		if (!killmove && !IsAttackStartTag(low)) return;
+		const double now = ScreenReplay::Now();
+		// Collapse bursts of start tags that belong to one swing (e.g.
+		// weaponSwing + Collision_AttackStart + CastOKStart): keep the
+		// earliest start per actor within 0.4 s, but never let an attack tag
+		// overwrite a fresh killmove start.
+		for (auto it = strikeMarks.rbegin(); it != strikeMarks.rend(); ++it) {
+			if (now - it->time > 12.0) break;
+			if (it->actor != a_actor->GetFormID()) continue;
+			if (now - it->time < 0.40) {
+				if (it->killmove && !killmove) return;
+				if (!it->killmove && killmove) {
+					it->killmove = true;
+					it->event = low;
+				}
+				return;
+			}
+			break;
+		}
+		StrikeMark mark;
+		mark.actor = a_actor->GetFormID();
+		mark.time = now;
+		mark.killmove = killmove;
+		mark.event = low;
+		strikeMarks.push_back(std::move(mark));
+		// Drop entries older than the replay ring.
+		constexpr double kKeepSeconds = 12.0;
+		strikeMarks.erase(std::remove_if(strikeMarks.begin(), strikeMarks.end(),
+			[&](const StrikeMark& m) { return now - m.time > kKeepSeconds; }),
+			strikeMarks.end());
+		spdlog::debug("[VictoryEncore] strike mark: '{}'{} by '{}'", low,
+			killmove ? " (killmove)" : "", a_actor->GetName());
+	}
+
+	// Delimits the winning side's fatal blow: from the start of the lethal
+	// attack / killmove (never earlier swings) through the death and a short
+	// tail showing the victim collapse.
+	void Showcase::MarkFatalBlowFor(RE::Actor* a_killer, double a_now)
+	{
+		if (!ScreenReplay::Available() || !a_killer) return;
+		constexpr double kAttackLead = 0.35;     // wind-up before the swing
+		constexpr double kKillmoveLead = 0.15;   // killmove start lead
+		constexpr double kTail = 0.65;           // death / collapse after the hit
+		constexpr double kMaxClip = 5.5;         // stays inside the 7 s frame ring
+		double start = a_now - 1.0;
+		double end = a_now + kTail;
+		bool killmove = false;
+		std::string tag;
+		const auto killerId = a_killer->GetFormID();
+		// Prefer the most recent killmove start (a finisher's own swing tags
+		// follow it and must not shorten the clip); otherwise the most recent
+		// attack / cast start of the lethal blow.
+		const StrikeMark* bestKill = nullptr;
+		const StrikeMark* bestAttack = nullptr;
+		for (auto it = strikeMarks.rbegin(); it != strikeMarks.rend(); ++it) {
+			if (it->actor != killerId) continue;
+			const double age = a_now - it->time;
+			if (it->killmove) {
+				if (!bestKill && age <= 3.5) bestKill = &*it;
+			} else if (!bestAttack && age <= 2.2) {
+				bestAttack = &*it;
+			}
+			if (bestKill && bestAttack) break;
+		}
+		if (bestKill) {
+			start = bestKill->time - kKillmoveLead;
+			tag = bestKill->event;
+			killmove = true;
+		} else if (bestAttack) {
+			start = bestAttack->time - kAttackLead;
+			tag = bestAttack->event;
+		}
+		if (end - start > kMaxClip) {
+			// Very long killmove: keep the lethal strike at the end.
+			start = end - kMaxClip;
+		}
+		if (end <= start) end = start + 0.8;
+		std::string label = killmove ? "killmove" : (tag.empty() ? "fatal blow" : "fatal attack");
+		if (!tag.empty()) label += " " + tag;
+		label += " by ";
+		label += a_killer->GetName() ? a_killer->GetName() : "?";
+		ScreenReplay::MarkFatalBlow(start, end, label.c_str());
+		spdlog::info("[VictoryEncore] fatal blow marked: killer='{}' tag='{}'{} window=[{:.2f},{:.2f}]s ({:.2f}s)",
+			a_killer->GetName(), tag.empty() ? "(fallback)" : tag.c_str(),
+			killmove ? " killmove" : "", start, end, end - start);
+	}
+
 	// Called for every actor death. The kill count below feeds the intro
 	// replay caption; the actual footage comes from the screen-space ring
 	// buffer (ScreenReplay), which continuously records the last seconds.
@@ -356,6 +550,15 @@ namespace VE
 			a_dying->IsHostileToActor(player) ||
 			a_killer->IsHostileToActor(a_dying);
 		if (!combatRelated) return;
+		// Cut the screen replay to the winning side's lethal blow: a party
+		// kill (player / follower / allied NPC) or, in NPC showcase mode, the
+		// blow that killed the player.
+		const bool partyKill = a_killer == player || a_killer->IsPlayerTeammate() ||
+			engagedAllies.contains(a_killer);
+		const bool npcWonOverPlayer = (a_dying == player && a_killer != player);
+		if (ScreenReplay::Available() && (partyKill || npcWonOverPlayer)) {
+			MarkFatalBlowFor(a_killer, ScreenReplay::Now());
+		}
 		if (a_killer == player || a_killer->IsPlayerTeammate()) {
 			// Mirror NotifyPartyKill's bookkeeping without touching killCount
 			// (the corpse scan owns that tally, so no double counting).
@@ -518,6 +721,8 @@ namespace VE
 		playerEngaged = false;
 		engagedFollowers.clear();
 		engagedAllies.clear();
+		strikeMarks.clear();
+		ScreenReplay::ClearFatalBlow();
 		const auto followers = CollectFollowers();
 		auto* processLists = RE::ProcessLists::GetSingleton();
 		if (processLists) {
@@ -606,6 +811,10 @@ namespace VE
 		currentGoroshi = nullptr;
 		currentFacialTrack = FacialTrack{};
 		currentCameraTrack = CameraTrack{};
+		danceStartOffset = 0.0f;
+		beatPeriod = 0.0f;
+		beatPhase = 0.0f;
+		beatGridValid = false;
 		if (songView.empty()) {
 			spdlog::error("[VictoryEncore] neither LDA (Dance Studio) nor classic Lets Dance Again "
 			              "is installed; skipping showcase");
@@ -727,6 +936,9 @@ namespace VE
 				}
 			}
 		}
+		// Close the fatal-blow clip window before anyone is teleported to the
+		// stage so no stage frame leaks into the replay footage.
+		ScreenReplay::ClampPendingClip();
 		AddStagePerformers(performers, centerOverride);
 		CaptureStageBackup();
 		// All participants become invulnerable the moment the encore starts:
@@ -771,39 +983,54 @@ namespace VE
 			Abort();
 			return;
 		}
-		// Custom music drives the intro length: analyze the custom track
-		// itself (not the dance package's music) so the intro replay ends
-		// exactly when the custom intro ends. Falls back to the dance
-		// package's detected intro when the custom track yields no cue.
+		// Custom music drives the intro length and the dance cut-in. The
+		// custom track's own beat grid (fitted on the body only, intro
+		// excluded) gives the beat-aligned cut-in: the first beat of the
+		// post-intro groove. That single timestamp ends the replay / dark
+		// intro, restores the lights and camera, and restarts the
+		// choreography clock at 0 so the dance enters on the correct beat —
+		// the intro itself is never treated as the dance start beat.
 		if (customMusic && cfg.detectSongIntro) {
 			if (const auto* track = MusicCatalog::Get().Select(cfg.customMusicFile)) {
-				float intro = track->cue.detected ? track->cue.introEnd : 0.0f;
-				if (intro <= 0.01f) {
+				MusicCue cue = track->cue;
+				if (!cue.detected) {
 					try {
 						MusicAnalyzer::Get().Analyze(track->path, track->name);
-						const auto cue = MusicAnalyzer::Get().Cue();
-						if (cue.detected) intro = cue.introEnd;
+						cue = MusicAnalyzer::Get().Cue();
 					} catch (...) {
 					}
 				}
-				if (intro > 0.01f) {
-					introEnd = FinalizeIntro(intro, songDuration);
-					phase = introEnd > 0.01f ? Phase::kIntro : Phase::kDance;
-					spdlog::info("[VictoryEncore] custom track intro: {:.2f}s", introEnd);
+				if (cue.detected) {
+					beatGridValid = cue.beatGridValid;
+					beatPeriod = cue.beatPeriod;
+					beatPhase = cue.beatPhase;
+					const float rawCut = cue.danceStart > 0.01f ? cue.danceStart : cue.introEnd;
+					const float trackDur = cue.duration > 1.0f ? cue.duration : songDuration;
+					const float limit = (std::max)(0.0f, (std::min)(songDuration, trackDur) - 0.5f);
+					const float cut = (std::clamp)(rawCut, 0.0f, limit);
+					if (cut > 0.01f) {
+						introEnd = cut;
+						danceStartOffset = cut;
+						phase = Phase::kIntro;
+					}
+					spdlog::info("[VictoryEncore] custom track intro: beat cut-in {:.3f}s "
+					             "(energy intro={:.3f}s danceStart={:.3f}s bpm={:.1f} period={:.3f}s "
+					             "phase={:.3f}s grid={}) danceOffset={:.3f}s",
+						cut, cue.introEnd, cue.danceStart, cue.bpm, cue.beatPeriod,
+						cue.beatPhase, cue.beatGridValid, danceStartOffset);
 				}
 			}
 		}
-		// The choreography starts together with the music: dancers begin the
-		// OAR dance idle during the intro. The screen-space replay records
-		// while the kill happens (always-on ring buffer) and freezes its last
-		// seconds as the intro clip; the dark overlay plays on top of the
-		// still-running game, so the dancers keep dancing under it.
+		// Choreography and music start together. For custom music with a
+		// detected intro the clock runs as a pre-roll under the darkened
+		// overlay and is cut onto beat 0 of the body groove at introEnd; for
+		// dance-package music the clip is authored for the whole track.
 		ApplyStageOptions();
 		BeginDanceStage();
 		if (phase == Phase::kIntro && ScreenReplay::Available()) {
 			ScreenReplay::BeginIntroReplay(introEnd);
-			spdlog::info("[VictoryEncore] intro screen replay: clip length {:.2f}s over {}s intro (available=1)",
-				ScreenReplay::ClipSeconds(), introEnd);
+			spdlog::info("[VictoryEncore] intro screen replay: fatal clip mapped over the full {:.2f}s intro",
+				introEnd);
 		} else if (phase == Phase::kIntro) {
 			spdlog::warn("[VictoryEncore] intro screen replay requested but the D3D11 overlay is unavailable");
 		}
@@ -813,11 +1040,13 @@ namespace VE
 
 		spdlog::info("[VictoryEncore] SHOWCASE START: winners={} lead='{}' npcMode={} kills={} "
 		             "song='{}' token={} mode={} phase={} intro=[0.00,{:.2f})s duration={:.2f}s "
+		             "danceOffset={:.2f}s beatGrid={}(period={:.3f}s phase={:.3f}s) "
 		             "replay=screen dancers={} facial={} cameraTrack={} customMusic={}",
 			a_winners.size(), lead->GetName(), npcMode, killCount, song->title, song->token,
 			classic ? "FNIS" : "LDA:R",
 			phase == Phase::kIntro ? "INTRO" : "DANCE",
-			introEnd, songDuration, stagePerformers.size(),
+			introEnd, songDuration, danceStartOffset, beatGridValid, beatPeriod, beatPhase,
+			stagePerformers.size(),
 			currentFacialTrack.Valid(), currentCameraTrack.Valid(), customMusic);
 	}
 
@@ -853,6 +1082,12 @@ namespace VE
 			}
 		}
 		player->SetLifeState(RE::ACTOR_LIFE_STATE::kAlive);
+		// The lethal blow landed but is intercepted: the replay still shows
+		// the attacker's fatal attack / killmove.
+		if (ScreenReplay::Available()) {
+			EnsureStrikeSink(a_attacker);
+			MarkFatalBlowFor(a_attacker, ScreenReplay::Now());
+		}
 		spdlog::info("[VictoryEncore] player defeat intercepted: killer='{}' "
 		             "(NPC victory showcase)", a_attacker->GetName());
 		StartNPCShowcase(a_attacker);
@@ -1528,6 +1763,7 @@ namespace VE
 	void Showcase::StartFadeOut()
 	{
 		ScreenReplay::EndIntroReplay();
+		danceStartOffset = 0.0f;
 		phase = Phase::kFadeOut;
 		phaseTime = 0.0f;
 		StopMusic();
@@ -1552,6 +1788,8 @@ namespace VE
 		// Clear pending encounter state so the next battle can arm cleanly.
 		victoryArmed = false;
 		processedDeaths.clear();
+		strikeMarks.clear();
+		ScreenReplay::ClearFatalBlow();
 		roster.clear();
 		playerEngaged = false;
 		engagedFollowers.clear();
@@ -1586,6 +1824,19 @@ namespace VE
 		spaceWasDown = space;
 	}
 
+	float Showcase::DanceTime() const noexcept
+	{
+		// Dance-package music: the OAR clip is authored for the whole track,
+		// so its clock is the music position from 0 (intro included).
+		if (danceStartOffset <= 0.0f) return musicTimer;
+		// Custom music: the intro is NOT dance time. During the intro the
+		// clip runs as a hidden pre-roll under the darkened overlay; from
+		// the beat-aligned cut-in on, the clip clock is rebased to 0 on the
+		// first body beat so the choreography enters in rhythm.
+		if (phase == Phase::kIntro) return musicTimer;
+		return (std::max)(0.0f, musicTimer - danceStartOffset);
+	}
+
 	void Showcase::UpdateIntro(float a_delta)
 	{
 		phaseTime += a_delta;
@@ -1595,28 +1846,30 @@ namespace VE
 		if (pos > lastMusicPos + 0.0005f) musicTimer = pos;
 		else musicTimer += a_delta;
 		lastMusicPos = pos;
+		const float danceTime = DanceTime();
 
 		// Intro = dark stage: all stage lights / audience / FX are switched
 		// off as soon as the stage cell is loaded.
 		EnsureStageLighting(false);
 
-		// The dance runs from the first beat of the intro; the kill replays
-		// fire on top of it.
+		// The dance runs from the first beat of the intro as a pre-roll
+		// (hidden under the darkened replay overlay); the replay footage is
+		// the winning side's lethal blow, not an animation fired on the actor.
 		if (ActiveSongMode() == DanceMode::kLdaR) {
 			targetRefreshTimer += a_delta;
 			if (targetRefreshTimer >= 0.5f) {
 				targetRefreshTimer = 0.0f;
 				RefreshDanceTargets();
 			}
-			LDAAnimationClock::Get().SetSeconds(musicTimer);
+			LDAAnimationClock::Get().SetSeconds(danceTime);
 			DancePlayback::Get().Update(a_delta, danceClockTargets, true);
 		}
 
 		// Showcase camera: locked to the song track around the dancer.
-		LDACameraController::Get().Update(a_delta, musicTimer);
+		LDACameraController::Get().Update(a_delta, danceTime);
 
 		// Screen-space replay overlay: advance the playhead in sync with the
-		// music clock.
+		// music clock (the overlay spans the whole intro [0, introEnd)).
 		ScreenReplay::SetIntroTime(musicTimer);
 
 		unequipCheckTimer += a_delta;
@@ -1627,7 +1880,7 @@ namespace VE
 		if (ActiveSongMode() == DanceMode::kLdaR) {
 			for (const auto& handle : stagePerformers) {
 				if (auto* actor = handle.get(); actor && !actor->IsDead()) {
-					LDAFacialController::Get().Update(musicTimer, actor);
+					LDAFacialController::Get().Update(danceTime, actor);
 				}
 			}
 		}
@@ -1637,15 +1890,35 @@ namespace VE
 	void Showcase::EndIntro()
 	{
 		spdlog::info("[VictoryEncore] INTRO -> MAIN SONG at {:.2f}s (window was [0.00,{:.2f})s): "
-		             "enemy kill replay off, starting dance", musicTimer, introEnd);
+		             "kill replay off, lights on, dance cut-in (offset={:.2f}s)",
+			musicTimer, introEnd, danceStartOffset);
 		ScreenReplay::EndIntroReplay();
 		phase = Phase::kDance;
 		phaseTime = 0.0f;
-		// Main song: lights back on, dancers lit by the stage lights. The
-		// dance is already running since the first beat of the intro, so the
-		// choreography stays in sync with the song clock.
+		// Main song: lights back on, dancers lit by the stage lights.
 		ApplyStageOptions();
 		EnsureStageLighting(true);
+		if (danceStartOffset > 0.0f) {
+			// Custom music: the beat-aligned cut-in. Rebase the clip clock to
+			// the body groove start and snap the camera onto the dancer in
+			// the same frame the overlay and darkness are removed, so the
+			// first visible frame is already on the beat with no drift.
+			const float start = (std::max)(0.0f, musicTimer - danceStartOffset);
+			LDAAnimationClock::Get().SetSeconds(start);
+			LDACameraController::Get().Update(0.0f, start);
+			if (ActiveSongMode() == DanceMode::kLdaR) {
+				for (const auto& handle : stagePerformers) {
+					if (auto* actor = handle.get(); actor && !actor->IsDead()) {
+						LDAFacialController::Get().Update(start, actor);
+					}
+				}
+			}
+			spdlog::info("[VictoryEncore] dance cut-in on beat: clip clock -> {:.3f}s "
+			             "(music={:.3f}s offset={:.3f}s period={:.3f}s grid={})",
+				start, musicTimer, danceStartOffset,
+				ActiveSongMode() == DanceMode::kLdaR ? beatPeriod : 0.0f,
+				ActiveSongMode() == DanceMode::kLdaR ? beatGridValid : false);
+		}
 	}
 
 	void Showcase::UpdateDance(float a_delta)
@@ -1662,6 +1935,7 @@ namespace VE
 			musicTimer += a_delta;
 		}
 		lastMusicPos = pos;
+		const float danceTime = DanceTime();
 		EnsureStageLighting(true);
 		if (ActiveSongMode() == DanceMode::kLdaR) {
 			targetRefreshTimer += a_delta;
@@ -1669,7 +1943,7 @@ namespace VE
 				targetRefreshTimer = 0.0f;
 				RefreshDanceTargets();
 			}
-			LDAAnimationClock::Get().SetSeconds(musicTimer);
+			LDAAnimationClock::Get().SetSeconds(danceTime);
 			DancePlayback::Get().Update(a_delta, danceClockTargets, true);
 		}
 		// Auto-pull: every 2 s while dancing, configured dance partners that
@@ -1687,11 +1961,11 @@ namespace VE
 			unequipCheckTimer = 0.0f;
 			EnforceUnequip();
 		}
-		LDACameraController::Get().Update(a_delta, musicTimer);
+		LDACameraController::Get().Update(a_delta, danceTime);
 		if (ActiveSongMode() == DanceMode::kLdaR) {
 			for (const auto& handle : stagePerformers) {
 				if (auto* actor = handle.get(); actor && !actor->IsDead()) {
-					LDAFacialController::Get().Update(musicTimer, actor);
+					LDAFacialController::Get().Update(danceTime, actor);
 				}
 			}
 		}
@@ -1699,7 +1973,14 @@ namespace VE
 		// Loop the master clock so OAR clip time, facial animation and the
 		// authored camera track stay in sync and never freeze at song end.
 		if (songDuration > 1.0f && musicTimer >= songDuration) {
-			musicTimer = std::fmod(musicTimer, songDuration);
+			if (danceStartOffset > 0.0f && songDuration - danceStartOffset > 1.0f) {
+				// Keep the loop inside the body so the dance clock never
+				// wraps back into the ignored intro offset.
+				musicTimer = danceStartOffset +
+					std::fmod(musicTimer - danceStartOffset, songDuration - danceStartOffset);
+			} else {
+				musicTimer = std::fmod(musicTimer, songDuration);
+			}
 		}
 	}
 
@@ -1756,8 +2037,13 @@ namespace VE
 		currentGoroshi = gs;
 		songDuration = song->duration;
 		lastDanceToken = a_token;
-		// Preview is purely for watching the dance: no intro kill replay.
+		// Preview is purely for watching the dance: no intro kill replay and
+		// no intro offset — the clip runs from the music start.
 		introEnd = 0.0f;
+		danceStartOffset = 0.0f;
+		beatPeriod = 0.0f;
+		beatPhase = 0.0f;
+		beatGridValid = false;
 		winner = RE::NiPointer<RE::Actor>{ player };
 		AddStagePerformers({ RE::NiPointer<RE::Actor>{ player } });
 		CaptureStageBackup();
@@ -1786,6 +2072,7 @@ namespace VE
 		if (!previewMode) return;
 		previewMode = false;
 		previewToken = 0;
+		danceStartOffset = 0.0f;
 		ScreenReplay::EndIntroReplay();
 		StopMusic();
 		ClearDance();
@@ -1894,9 +2181,13 @@ namespace VE
 		const auto& cfg = Settings::Get();
 		if (!cfg.playerVictory && !cfg.followerVictory && !cfg.npcVictory) return;
 
-		// Attack animation capture sinks were removed: the intro replay is a
-		// screen-space recording of the last seconds before the encore.
+		// Strike-timestamp sinks only delimit the fatal-blow replay window
+		// (attack / killmove start times); no animation event is re-sent.
+		EnsureStrikeSink(player);
 		const auto followers = CollectFollowers();
+		for (const auto& handle : followers) {
+			if (auto* f = handle.get()) EnsureStrikeSink(f);
+		}
 		bool followerInCombat = false;
 		for (const auto& handle : followers) {
 			if (auto* f = handle.get(); f && f->IsInCombat()) {
@@ -1953,6 +2244,7 @@ namespace VE
 		for (auto* actor : nearby) {
 			if (!actor->IsInCombat() || !hostileToParty(actor)) continue;
 			activeHostiles.push_back(actor);
+			if (cfg.npcVictory) EnsureStrikeSink(actor);
 			const auto targetHandle = actor->GetActorRuntimeData().currentCombatTarget;
 			if (auto* target = targetHandle.get().get()) {
 				if (target != player && !target->IsPlayerTeammate() &&

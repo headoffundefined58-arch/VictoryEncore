@@ -218,11 +218,24 @@ namespace VE
 
 	float LDAAudio::Position() const noexcept
 	{
-		if (!active) {
+		if (!active || !device) {
 			return startOffset;
+		}
+		// Actual played position from the waveOut device. The queued 0.2 s
+		// buffers sit ahead of the speaker, so wall-clock time since Play()
+		// led the audible music by up to the whole buffer queue (the dance
+		// clock ran early). TIME_BYTES reports what has really been played.
+		MMTIME mm{};
+		mm.wType = TIME_BYTES;
+		if (::waveOutGetPosition(device, &mm, sizeof(mm)) == MMSYSERR_NOERROR &&
+			mm.wType == TIME_BYTES) {
+			const float bytesPerSec = static_cast<float>(sampleRate) * static_cast<float>(blockAlign);
+			const float played = bytesPerSec > 0.0f
+				? static_cast<float>(mm.u.cb) / bytesPerSec : 0.0f;
+			return (std::clamp)(startOffset + played, 0.0f, duration);
 		}
 		const auto elapsed = std::chrono::duration<float>(
 			std::chrono::steady_clock::now() - startedAt).count();
-		return std::clamp(startOffset + elapsed, 0.0f, duration);
+		return (std::clamp)(startOffset + elapsed, 0.0f, duration);
 	}
 }
