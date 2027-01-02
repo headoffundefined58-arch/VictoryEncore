@@ -202,12 +202,6 @@ namespace VE
 				g_api.drawListAddText(dl, pos, kWhite, buf, nullptr);
 			}
 
-			std::string FormationLabel(int a_slot)
-			{
-				if (a_slot == 0) return T(Str::FormationDefault);
-				return std::string(T(Str::FormationSlot)) + " " + std::to_string(a_slot);
-			}
-
 			void RenderMusicList()
 			{
 				const auto& songs = Showcase::Get().Songs();
@@ -266,115 +260,11 @@ namespace VE
 			{
 				auto& cfg = Settings::Mutable();
 				g_api.separatorText(T(Str::Troupe));
-
 				if (g_api.sliderInt(T(Str::MaxDancers), &cfg.maxDancers, 1,
 						static_cast<int>(Settings::kMaxDancerSlots), "%d", 0)) {
 					cfg.maxDancers = (std::clamp)(cfg.maxDancers, 1,
 						static_cast<int>(Settings::kMaxDancerSlots));
 					MarkDirty();
-				}
-
-				char dismiss[96];
-				std::snprintf(dismiss, sizeof(dismiss), "%s %d %s",
-					T(Str::Dismiss), Showcase::Get().ActiveDancerCount(), T(Str::DancersSuffix));
-				if (g_api.button(dismiss, Vec2{ -1.0f, 0.0f })) {
-					Showcase::Get().RequestDismiss();
-				}
-
-				const int slot = (std::clamp)(cfg.formationSlot, 0,
-					static_cast<int>(Settings::kFormationSlots) - 1);
-				if (g_api.beginCombo(T(Str::SaveFormation), FormationLabel(slot).c_str(), 0)) {
-					for (int s = 0; s < static_cast<int>(Settings::kFormationSlots); ++s) {
-						const std::string id = FormationLabel(s) + "##ve_save_" + std::to_string(s);
-						if (g_api.selectable(id.c_str(), slot == s, 0, Vec2{ 0.0f, 0.0f })) {
-							Showcase::Get().SaveFormation(s);
-							MarkDirty();
-						}
-					}
-					g_api.endCombo();
-				}
-				if (g_api.beginCombo(T(Str::LoadFormation), FormationLabel(slot).c_str(), 0)) {
-					for (int s = 0; s < static_cast<int>(Settings::kFormationSlots); ++s) {
-						const std::string id = FormationLabel(s) + "##ve_load_" + std::to_string(s);
-						if (g_api.selectable(id.c_str(), slot == s, 0, Vec2{ 0.0f, 0.0f })) {
-							Showcase::Get().RequestLoadFormation(s);
-							MarkDirty();
-						}
-					}
-					g_api.endCombo();
-				}
-
-				// Formation add-order casting lives in the dedicated
-				// "Formation (1-10)" section.
-			}
-
-			// 1-10 person battle formation preset.
-			// Slot order = add order: the player is fixed at C; companions
-			// approach C in add order and arrange around it. No per-dancer
-			// placement and no camera anchor — dancing is treated as vanilla
-			// idle so Skyrim / Cinemacam owns the camera.
-			// Render callbacks only read a published snapshot and send
-			// deferred requests; all live game-object work happens on the
-			// engine update thread in Showcase::OnFrame.
-			void __stdcall RenderActorManager()
-			{
-				try {
-					if (!g_api.Ready()) return;
-					const auto snap = Showcase::Get().ActorManagementSnapshot();
-					char summary[64];
-					std::snprintf(summary, sizeof(summary), "%s %d / %d",
-						T(Str::Performers), snap.count, Showcase::kActorSlots);
-					g_api.textUnformatted(summary, nullptr);
-					if (g_api.separator) g_api.separator();
-
-					const bool horizontal = g_api.sameLine && g_api.windowWidth &&
-						g_api.windowWidth() >= 850.0f;
-					const float w = horizontal ? g_api.windowWidth() : 0.0f;
-					const auto candidates = Showcase::Get().SlotCandidates();
-
-					for (int i = 0; i < Showcase::kActorSlots; ++i) {
-						char title[128];
-						std::snprintf(title, sizeof(title), "%d. %s", i + 1, snap.names[i].c_str());
-						g_api.textUnformatted(title, nullptr);
-						const char* status = snap.assigned[i]
-							? (i == snap.centerSlot ? T(Str::CenterSlot) : T(Str::AroundCenter))
-							: T(Str::Empty);
-						g_api.textUnformatted(status, nullptr);
-
-						if (snap.assigned[i]) {
-							if (horizontal && g_api.sameLine) g_api.sameLine(w * 0.45f, -12.0f);
-							const std::string removeLabel = std::string(T(Str::Unassign)) +
-								"##ve_act_rm_" + std::to_string(i);
-							if (g_api.button(removeLabel.c_str(), Vec2{ horizontal ? w * 0.16f : -1.0f, 0.0f })) {
-								Showcase::Get().RequestActorAction(Showcase::ActorAction::Remove, i);
-							}
-						} else {
-							const std::string assignLabel = std::string(T(Str::AssignNPC)) +
-								"##ve_act_asg_" + std::to_string(i);
-							if (!candidates.empty() && g_api.beginCombo(assignLabel.c_str(),
-								T(Str::AssignNPC), 0)) {
-								for (const auto& c : candidates) {
-									const std::string label = c.name + "##ve_asg_" +
-										std::to_string(i) + "_" + std::to_string(
-											c.handle.get() ? c.handle.get()->GetFormID() : 0);
-									if (g_api.selectable(label.c_str(), false, 0, Vec2{ 0.0f, 0.0f })) {
-										Showcase::Get().AssignSlot(i, c.handle.get().get());
-									}
-								}
-								g_api.endCombo();
-							}
-							if (!snap.hasPlayer) {
-								if (horizontal && g_api.sameLine) g_api.sameLine(0.0f, -1.0f);
-								const std::string playerLabel = std::string(T(Str::AssignPlayer)) +
-									"##ve_act_plr_" + std::to_string(i);
-								if (g_api.button(playerLabel.c_str(), Vec2{ -1.0f, 0.0f })) {
-									Showcase::Get().RequestActorAction(Showcase::ActorAction::Player, i);
-								}
-							}
-						}
-						if (g_api.separator) g_api.separator();
-					}
-				} catch (...) {
 				}
 			}
 
@@ -384,10 +274,6 @@ namespace VE
 				g_api.separatorText(T(Str::StageSettings));
 				if (g_api.checkbox(T(Str::UnequipWeapons), &cfg.unequipWeapons)) MarkDirty();
 				if (g_api.checkbox(T(Str::UnequipShield), &cfg.unequipShield)) MarkDirty();
-				if (g_api.checkbox(T(Str::UseTCL), &cfg.useTCL)) MarkDirty();
-				if (g_api.checkbox(T(Str::ToggleAI), &cfg.toggleAI)) MarkDirty();
-				if (g_api.checkbox(T(Str::ToggleMenus), &cfg.toggleMenus)) MarkDirty();
-				if (g_api.checkbox(T(Str::ToggleNotifications), &cfg.toggleNotifications)) MarkDirty();
 			}
 
 			void __stdcall RenderPage()
@@ -477,13 +363,6 @@ namespace VE
 					RenderMusicList();
 
 					RenderTroupe();
-					// Dancer casting for the 1-10 formation preset lives in the
-					// same settings panel under one "Dance Formation" heading;
-					// it only appears when the troupe allows more than 2 dancers.
-					if (cfg.maxDancers > 2) {
-						g_api.separatorText(T(Str::ActorManagementTitle));
-						RenderActorManager();
-					}
 					RenderStageSettings();
 				} catch (...) {
 					// Never let an exception escape into SMF's ImGui frame.

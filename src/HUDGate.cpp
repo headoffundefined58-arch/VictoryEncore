@@ -33,24 +33,6 @@ namespace VE
 		return api->Register(&Loaded, "VictoryEncoreHUD");
 	}
 
-	void HUDGate::Configure(bool a_hideMenus, bool a_hideNotifications)
-	{
-		if (!a_hideMenus && !a_hideNotifications) {
-			Restore();
-			return;
-		}
-		movies.clear();
-		if (a_hideNotifications) movies.emplace_back("hudmenu.swf");
-		if (a_hideMenus) {
-			for (const char* name : { "hudmenu.swf", "truehud.swf", "widgetmenu.swf", "durabilitymenu.swf" }) {
-				if (std::find(movies.begin(), movies.end(), name) == movies.end()) {
-					movies.emplace_back(name);
-				}
-			}
-		}
-		hidden.store(true, std::memory_order_release);
-	}
-
 	void HUDGate::SetAllHidden(bool a_hidden) noexcept
 	{
 		allHidden.store(a_hidden, std::memory_order_release);
@@ -58,18 +40,7 @@ namespace VE
 
 	void HUDGate::Restore() noexcept
 	{
-		hidden.store(false, std::memory_order_release);
 		allHidden.store(false, std::memory_order_release);
-	}
-
-	bool HUDGate::Matches(const char* a_url) const noexcept
-	{
-		if (!a_url) return false;
-		const std::string name = FileName(a_url);
-		for (const auto& candidate : movies) {
-			if (candidate == name) return true;
-		}
-		return false;
 	}
 
 	void HUDGate::Display(RE::GFxMovieView* a_movie)
@@ -90,11 +61,6 @@ namespace VE
 			// still allowed to render so the player is never stuck.
 			auto* ui = RE::UI::GetSingleton();
 			if (!ui || !ui->IsShowingMenus()) return;
-		}
-		if (self->hidden.load(std::memory_order_acquire)) {
-			auto* def = a_movie->GetMovieDef();
-			const char* url = def ? def->GetFileURL() : nullptr;
-			if (self->Matches(url)) return;
 		}
 		original(a_movie);
 	}

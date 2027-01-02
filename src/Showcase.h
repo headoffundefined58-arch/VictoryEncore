@@ -6,7 +6,6 @@
 #include "LDACamera.h"
 #include "Settings.h"
 
-#include <array>
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -62,73 +61,18 @@ namespace VE
 		// request instead and execute it on the next Actor::Update frame.
 		void RequestPreview(int a_token) { pendingPreviewRequest.store(a_token, std::memory_order_release); }
 		void RequestStopPreview() { pendingPreviewRequest.store(-1, std::memory_order_release); }
-		// Same deferral for the other menu actions that touch the control
-		// map, actor positions, or AI state.
-		void RequestDismiss() { pendingDismiss.store(true, std::memory_order_release); }
-		void RequestLoadFormation(int a_slot) { pendingFormationSlot.store(a_slot, std::memory_order_release); }
 		[[nodiscard]] bool IsPreviewing() const noexcept { return previewMode; }
 		[[nodiscard]] int PreviewToken() const noexcept { return previewToken; }
 		[[nodiscard]] const std::vector<LDASong>& Songs() const noexcept;
 		[[nodiscard]] std::string ByTokenTitle(int a_token) const;
 		void OnFrame(float a_delta);
 
-		// Troupe / formation controls.
-		void DismissDancers();
-		[[nodiscard]] int MaxDancers() const noexcept;
-		[[nodiscard]] int ActiveDancerCount() const noexcept { return static_cast<int>(stagePerformers.size()); }
-		[[nodiscard]] int SavedFormationCount() const noexcept { return static_cast<int>(Settings::kFormationSlots); }
-		void SetMaxDancers(int a_count);
-		void SaveFormation(int a_slot);
-		void LoadFormation(int a_slot);
-		[[nodiscard]] DancerOffset FormationAt(int a_index) const noexcept;
-		void SetFormationAt(int a_index, const DancerOffset& a_offset);
-		[[nodiscard]] std::string DancerName(int a_index) const;
-
-		// 1-10 person dance formation preset.
-		// Slot order is the add order: the player (or lead winner in NPC mode)
-		// is fixed at the C position; companions join in add order and move
-		// one by one toward the C position to arrange around it.
-		static constexpr int kActorSlots = 10;
-		struct SlotCandidate
-		{
-			RE::ActorHandle handle{};
-			std::string     name{};
-			bool            isPlayer{ false };
-		};
-		enum class ActorAction : int
-		{
-			None = 0,
-			Remove,
-			Player,
-		};
-		struct ActorSnapshot
-		{
-			std::array<std::string, kActorSlots> names{};
-			std::array<bool, kActorSlots>        assigned{};
-			int                                  centerSlot{ 0 };
-			bool                                 hasPlayer{ false };
-			int                                  count{ 0 };
-		};
-		void AssignSlot(int a_index, RE::Actor* a_actor);
-		void ClearSlot(int a_index);
-		[[nodiscard]] RE::Actor* SlotActor(int a_index) const;
-		[[nodiscard]] std::vector<SlotCandidate> SlotCandidates() const;
-		[[nodiscard]] ActorSnapshot ActorManagementSnapshot() const;
-		// Menu clicks run inside the input-dispatch chain; queue actions that
-		// touch game objects for OnFrame.
-		void RequestActorAction(ActorAction a_action, int a_slot)
-		{
-			pendingActorAction.store(
-				static_cast<int>(a_action) * 16 + (std::clamp)(a_slot, 0, kActorSlots - 1),
-				std::memory_order_release);
-		}
-
 	private:
 		enum class Phase
 		{
 			kIdle,
-			kIntro,   // kill-replay window [0, introEnd): no OAR dance idle yet
-			kDance,   // main song [introEnd, songDuration): OAR dance idle
+			kIntro,   // intro window [0, introEnd): dance + kill replays, stage dark
+			kDance,   // main song [introEnd, songDuration): dance, stage lit
 			kFadeOut,
 		};
 
@@ -150,10 +94,19 @@ namespace VE
 			bool                        kill{ false };
 		};
 
+		// Pre-show state of one performer. Everything is restored when the
+		// performance ends: the original cell/position/rotation, collision,
+		// AI, character-controller flags, the interrupted scene and the
+		// combat target the dancer was fighting.
 		struct StageBackup
 		{
 			RE::NiPointer<RE::Actor> actor{};
 			RE::NiPoint3             position{};
+			RE::NiPoint3             angle{};
+			RE::TESObjectCELL*       cell{ nullptr };
+			RE::TESWorldSpace*       world{ nullptr };
+			RE::BGSScene*            scene{ nullptr };
+			RE::ActorHandle          combatTarget{};
 			bool                     collision{ true };
 			bool                     aiEnabled{ true };
 			bool                     hasCharController{ false };
@@ -163,7 +116,8 @@ namespace VE
 			float                    ccGravity{ 0.0f };
 		};
 
-		// One companion's staggered approach to its formation spot around C.
+		// One companion's staggered approach to its ring spot around C
+		// (fallback path only, when the MMD stage cell is unavailable).
 		struct ApproachState
 		{
 			RE::NiPointer<RE::Actor> actor{};
@@ -175,6 +129,16 @@ namespace VE
 			float                    elapsed{ 0.0f };
 			float                    duration{ 0.75f };
 			bool                     done{ false };
+		};
+
+		// A dancer pinned to its stage-local mark for a short settle window
+		// after the teleport (cell streaming / follower catch-up can displace
+		// actors for a frame or two).
+		struct StageAnchor
+		{
+			RE::NiPointer<RE::Actor> actor{};
+			RE::NiPoint3             pos{};
+			float                    yaw{ 0.0f };
 		};
 
 		Phase                                phase{ Phase::kIdle };
@@ -201,7 +165,6 @@ namespace VE
 		// Most recent attack/finisher event per actor, kept briefly so a
 		// kill can be bound to the exact animation the winner performed.
 		std::vector<CapturedAction>          recentActions{};
-		std::unordered_set<RE::Actor*>       sinkAttached{};
 		std::unordered_set<RE::FormID>       processedDeaths{};
 		RE::NiPointer<RE::Actor>             lastVictim{};
 		RE::NiPointer<RE::Actor>             lastFollowerKiller{};
@@ -220,23 +183,27 @@ namespace VE
 		std::unordered_map<RE::FormID, float> followerDamage{};
 		float                                partnerPullTimer{ 0.0f };
 		float                                unequipCheckTimer{ 0.0f };
+		float                                targetRefreshTimer{ 0.0f };
 
 		bool                                 npcMode{ false };
 		RE::NiPointer<RE::Actor>             winner{};
 		std::vector<RE::NiPointer<RE::Actor>> stagePerformers{};
 		std::vector<StageBackup>             stageBackup{};
-		// Persistent add-order list (up to 10). Slot order = companion order.
-		std::array<RE::ActorHandle, kActorSlots> slotActors{};
 		std::vector<ApproachState>           approachQueue{};
-		// Fixed C-position point of the current final formation; companions
-		// approach and surround this point.
+		// Fixed C-position point of the current formation; companions stand
+		// on the ring around it.
 		RE::NiPoint3                         cCenter{};
 		float                                cYaw{ 0.0f };
-		// Intro replay state is represented by Phase::kIntro; the dance
-		// clock runs continuously from the first frame of the music in both
-		// phases. The showcase camera stays locked to the lead dancer until
-		// Space ends the performance; vanilla idle / Cinemacam are restored
-		// afterwards.
+
+		// MMD Stage (mmdsteage.esp, cell "0mmdstage"): every preview and every
+		// victory encore is staged there. Dancers are teleported to the
+		// platform, stage lights/decor are switched off during the intro
+		// (darkness) and switched on when the main song starts.
+		RE::TESObjectCELL*                   stageCell{ nullptr };
+		bool                                 stageResolved{ false };
+		int                                  stageLightingState{ -1 }; // -1 unknown, 0 dark, 1 lit
+		float                                stageAnchorTimer{ 0.0f };
+		std::vector<StageAnchor>             stageAnchors{};
 
 		std::unordered_set<std::string>      knownKillmoves{};
 		std::vector<CapturedAction>          plan{};
@@ -246,9 +213,6 @@ namespace VE
 		bool                                 previewMode{ false };
 		int                                  previewToken{ 0 };
 		std::atomic<int>                     pendingPreviewRequest{ 0 };
-		std::atomic<bool>                    pendingDismiss{ false };
-		std::atomic<int>                     pendingFormationSlot{ -1 };
-		std::atomic<int>                     pendingActorAction{ 0 };
 		int                                  lastDanceToken{ 0 };
 		DanceMode                            danceMode{ DanceMode::kNone };
 		std::vector<LDASong>                 songView{};
@@ -264,7 +228,9 @@ namespace VE
 		bool                                 controlsLocked{ false };
 		bool                                 spaceWasDown{ false };
 
-		AnimEventSink*                       sink{ nullptr };
+		// One anim-event sink per actor: BSAnimationGraphEvent::holder is
+		// frequently null, so the sink knows its owner actor.
+		std::unordered_map<RE::Actor*, AnimEventSink*> sinks{};
 		DeathEventSink*                      deathSink{ nullptr };
 		HitEventSink*                        hitSink{ nullptr };
 
@@ -274,9 +240,11 @@ namespace VE
 
 		void TickPhase(float a_delta, RE::Actor* a_centerActor);
 		void UpdateFormationApproach(float a_delta);
+		void UpdateStageAnchors(float a_delta);
 		void LoadKillmoveTable();
 		void ResolveForms();
 		[[nodiscard]] const void* CharacterInstance(RE::Actor* a_actor) const;
+		void RefreshDanceTargets();
 		[[nodiscard]] bool IsHumanoid(RE::Actor* a_actor) const;
 		// Level-gap rule: enemy level >= player level + strongEnemyLevelGap.
 		[[nodiscard]] bool IsPowerfulEnemy(const RE::Actor* a_enemy, const RE::Actor* a_player) const;
@@ -291,6 +259,7 @@ namespace VE
 			RE::Actor* a_center = nullptr);
 		void ClearStagePerformers();
 		void CaptureStageBackup();
+		void CaptureBackupFor(const RE::NiPointer<RE::Actor>& a_handle);
 		void ApplyStageOptions();
 		void EnforceUnequip();
 		void StartFadeOut();
@@ -312,6 +281,13 @@ namespace VE
 		void EndIntro();
 		void UpdateDance(float a_delta);
 		[[nodiscard]] float FinalizeIntro(float a_detected, float a_duration) const;
+
+		// --- MMD stage helpers ---
+		void ResolveStageCell();
+		[[nodiscard]] bool RingSlot(std::size_t a_order, RE::NiPoint3& a_pos, float& a_yaw) const;
+		void TeleportToStage(RE::Actor* a_actor, const RE::NiPoint3& a_pos, float a_yaw);
+		void ApplyStageLighting(bool a_lit);
+		void EnsureStageLighting(bool a_lit);
 
 		[[nodiscard]] bool IsKillmoveEvent(const char* a_event) const;
 		[[nodiscard]] bool IsNormalAttackEvent(const char* a_event) const;

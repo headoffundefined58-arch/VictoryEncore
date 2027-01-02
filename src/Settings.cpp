@@ -103,30 +103,6 @@ namespace
 		return out;
 	}
 
-	void ParseFormation(const std::string& a_value, std::array<DancerOffset, Settings::kMaxDancerSlots>& a_out)
-	{
-		a_out = {};
-		const auto entries = SplitList(a_value, ';');
-		for (std::size_t i = 0; i < entries.size() && i < a_out.size(); ++i) {
-			const auto vals = SplitList(entries[i], ',');
-			if (vals.size() < 3) continue;
-			try {
-				a_out[i] = DancerOffset{ std::stof(vals[0]), std::stof(vals[1]), std::stof(vals[2]) };
-			} catch (...) {
-			}
-		}
-	}
-
-	std::string FormatFormation(const std::array<DancerOffset, Settings::kMaxDancerSlots>& a_in)
-	{
-		std::string out;
-		for (std::size_t i = 0; i < a_in.size(); ++i) {
-			if (i) out += ';';
-			out += fmt::format("{:.1f},{:.1f},{:.1f}", a_in[i].x, a_in[i].y, a_in[i].angle);
-		}
-		return out;
-	}
-
 	std::string IniPath()
 	{
 		for (const char* p : { kIniFile, kIniAlt }) {
@@ -171,31 +147,6 @@ namespace VE
 			static_cast<int>(Settings::kMaxDancerSlots));
 		s.unequipWeapons = GetBool(map, "bunequipweapons", true);
 		s.unequipShield = GetBool(map, "bunequipshield", true);
-		s.useTCL = GetBool(map, "busetcl", false);
-		s.toggleAI = GetBool(map, "btoggleai", true);
-		s.toggleMenus = GetBool(map, "btogglemenus", false);
-		s.toggleNotifications = GetBool(map, "btogglenotifications", false);
-		s.formationSlot = std::clamp(GetInt(map, "formationslot", 0), 0,
-			static_cast<int>(Settings::kFormationSlots) - 1);
-		ParseFormation(GetStr(map, "formation", ""), s.formation);
-		bool formationEmpty = true;
-		for (const auto& o : s.formation) {
-			if (o.x != 0.0f || o.y != 0.0f || o.angle != 0.0f) { formationEmpty = false; break; }
-		}
-		if (formationEmpty) {
-			const float xs[] = { 0.0f, 150.0f, -150.0f, 0.0f, 0.0f,
-			                     150.0f, -150.0f, 150.0f, -150.0f, 0.0f };
-			const float ys[] = { 0.0f, 0.0f, 0.0f, 150.0f, -150.0f,
-			                     150.0f, -150.0f, -150.0f, 150.0f, 0.0f };
-			for (std::size_t i = 0; i < s.formation.size(); ++i) {
-				s.formation[i] = DancerOffset{ xs[i], ys[i], 0.0f };
-			}
-		}
-		for (std::size_t k = 0; k < s.savedFormations.size(); ++k) {
-			const auto key = fmt::format("savedformation{}", k);
-			ParseFormation(GetStr(map, key.c_str(), ""), s.savedFormations[k]);
-		}
-
 		s.victoryDelay = GetFloat(map, "victorydelay", 1.2f);
 		s.randomDanceOnVictory = GetBool(map, "brandomdanceonvictory", true);
 		s.useCustomMusic = GetBool(map, "busecustommusic", false);
@@ -255,12 +206,6 @@ namespace VE
 			{ "maxdancers", std::to_string(s.maxDancers) },
 			{ "bunequipweapons", s.unequipWeapons ? "1" : "0" },
 			{ "bunequipshield", s.unequipShield ? "1" : "0" },
-			{ "busetcl", s.useTCL ? "1" : "0" },
-			{ "btoggleai", s.toggleAI ? "1" : "0" },
-			{ "btogglemenus", s.toggleMenus ? "1" : "0" },
-			{ "btogglenotifications", s.toggleNotifications ? "1" : "0" },
-			{ "formationslot", std::to_string(s.formationSlot) },
-			{ "formation", FormatFormation(s.formation) },
 			{ "victorydelay", fmt::format("{:.2f}", s.victoryDelay) },
 			{ "enemysearchradius", fmt::format("{:.1f}", s.enemySearchRadius) },
 			{ "minkills", std::to_string(s.minKills) },
@@ -272,11 +217,6 @@ namespace VE
 			{ "introreplayseconds", fmt::format("{:.1f}", s.introReplaySeconds) },
 			{ "ldaroot", s.ldaRoot },
 		};
-
-		for (std::size_t k = 0; k < s.savedFormations.size(); ++k) {
-			values.emplace_back(fmt::format("savedformation{}", k),
-				FormatFormation(s.savedFormations[k]));
-		}
 
 		std::vector<bool> written(values.size(), false);
 		for (auto& l : lines) {
@@ -308,9 +248,7 @@ namespace VE
 			    k == "musicvolume" || k == "musicvolumepercent" || k == "dancetoken" ||
 			    k == "brandomdanceonvictory" || k == "busecustommusic" ||
 			    k == "custommusicfile" || k == "bdetectsongintro" ||
-			    k.starts_with("maxdancers") || k.starts_with("bunequip") ||
-			    k.starts_with("busetcl") || k.starts_with("btoggle") ||
-			    k.starts_with("formation") || k.starts_with("savedformation")) {
+			    k.starts_with("maxdancers") || k.starts_with("bunequip")) {
 				want = "General";
 			} else if (k == "victorydelay" || k == "enemysearchradius" || k == "minkills") {
 				want = "Combat";

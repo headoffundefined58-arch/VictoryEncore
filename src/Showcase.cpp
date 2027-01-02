@@ -81,6 +81,63 @@ namespace
 			? a_entry->extraLists->front() : nullptr;
 	}
 
+	// --- MMD Stage (mmdsteage.esp) ---------------------------------------
+	constexpr const char* kStageCellEditorID = "0mmdstage";
+	constexpr float       kStageFloorZ = 0.0f;
+	constexpr float       kStageAnchorSeconds = 2.0f;
+	constexpr float       kRingInnerRadius = 150.0f;
+	constexpr float       kRingStep = 95.0f;
+	constexpr int         kRingCapacity = 6;
+
+	bool IsStageTriggerBase(RE::TESBoundObject* a_base)
+	{
+		const char* id = a_base ? a_base->GetFormEditorID() : nullptr;
+		return id && std::string_view(id) == "stagemmdtrigger";
+	}
+
+	// CommonLibSSE-NG v3.6.0 (the pinned version) does not expose
+	// TESObjectREFR::Enable; call the engine function through the same
+	// relocated id upstream uses. MoveTo_Impl is private in v3.6.0, so the
+	// cell teleport goes through the public Offset table entry.
+	void EnableRef(RE::TESObjectREFR* a_ref)
+	{
+		if (!a_ref) return;
+		using func_t = void(RE::TESObjectREFR*, bool);
+		constexpr auto kEnableRef = RELOCATION_ID(19373, 19800);
+		static REL::Relocation<func_t> func{ kEnableRef };
+		func(a_ref, false);
+	}
+
+	void MoveRefTo(RE::TESObjectREFR* a_ref, RE::TESObjectCELL* a_cell,
+		RE::TESWorldSpace* a_world, const RE::NiPoint3& a_pos, const RE::NiPoint3& a_rot)
+	{
+		if (!a_ref) return;
+		using func_t = void(RE::TESObjectREFR*, const RE::ObjectRefHandle&, RE::TESObjectCELL*,
+			RE::TESWorldSpace*, const RE::NiPoint3&, const RE::NiPoint3&);
+		static REL::Relocation<func_t> func{ RE::Offset::TESObjectREFR::MoveTo };
+		const auto handle = a_ref->CreateRefHandle();
+		func(a_ref, handle, a_cell, a_world, a_pos, a_rot);
+	}
+
+	// Stage-owned props, lights and audience that make up the "lit" stage:
+	// all vanilla LIGH refs (the stage's real light sources), the mod's
+	// emissive light / audience meshes and fireworks, plus the vanilla
+	// ambient FX (dust beams, smoke) placed in the cell. The platform itself
+	// (mmd_sta_main) and the architecture are never touched.
+	bool IsStageDecorBase(RE::TESBoundObject* a_base)
+	{
+		if (!a_base) return false;
+		if (a_base->GetFormType() == RE::FormType::Light) return true;
+		const char* id = a_base->GetFormEditorID();
+		if (!id || !*id) return false;
+		const std::string_view s(id);
+		if (s.rfind("mmd_l", 0) == 0 || s.rfind("mmd_light", 0) == 0 ||
+			s.rfind("mmd_firework", 0) == 0) {
+			return true;
+		}
+		return s == "yanhua" || s == "FXAmbBeamDust04" || s == "FXSmokeWispsLg2x1Adjust" ||
+			s.rfind("FXLight", 0) == 0;
+	}
 }
 
 namespace VE
@@ -88,18 +145,27 @@ namespace VE
 	class AnimEventSink final : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
 	{
 	public:
+		explicit AnimEventSink(RE::Actor* a_owner) : ownerFormID(a_owner ? a_owner->GetFormID() : 0) {}
+
 		RE::BSEventNotifyControl ProcessEvent(const RE::BSAnimationGraphEvent* a_event,
 			RE::BSTEventSource<RE::BSAnimationGraphEvent>*) override
 		{
-			if (a_event && a_event->holder) {
-				auto* ref = const_cast<RE::TESObjectREFR*>(a_event->holder);
-				auto* actor = ref->As<RE::Actor>();
-				if (actor) {
-					Showcase::Get().RecordAction(a_event->tag.c_str(), actor);
+			if (!a_event) return RE::BSEventNotifyControl::kContinue;
+			RE::Actor* actor = nullptr;
+			if (a_event->holder) {
+				if (auto* ref = const_cast<RE::TESObjectREFR*>(a_event->holder)) {
+					actor = ref->As<RE::Actor>();
 				}
 			}
+			// BSAnimationGraphEvent::holder is frequently null on graph
+			// events; fall back to the actor this sink was attached to.
+			if (!actor) actor = RE::TESForm::LookupByID<RE::Actor>(ownerFormID);
+			if (actor) Showcase::Get().RecordAction(a_event->tag.c_str(), actor);
 			return RE::BSEventNotifyControl::kContinue;
 		}
+
+	private:
+		RE::FormID ownerFormID{ 0 };
 	};
 
 	class DeathEventSink final : public RE::BSTEventSink<RE::TESDeathEvent>
@@ -191,186 +257,6 @@ namespace VE
 		return {};
 	}
 
-	int Showcase::MaxDancers() const noexcept
-	{
-		return Settings::Get().maxDancers;
-	}
-
-	void Showcase::SetMaxDancers(int a_count)
-	{
-		auto& cfg = Settings::Mutable();
-		cfg.maxDancers = (std::clamp)(a_count, 1, static_cast<int>(Settings::kMaxDancerSlots));
-		Settings::Save();
-	}
-
-	void Showcase::DismissDancers()
-	{
-		if (!previewMode) Abort();
-		else StopPreview();
-		stagePerformers.clear();
-		lastFollowerKiller.reset();
-		lastPartyKiller.reset();
-		spdlog::info("[VictoryEncore] dancers dismissed");
-	}
-
-	void Showcase::SaveFormation(int a_slot)
-	{
-		auto& cfg = Settings::Mutable();
-		if (a_slot < 0 || a_slot >= static_cast<int>(cfg.savedFormations.size())) return;
-		cfg.savedFormations[a_slot] = cfg.formation;
-		cfg.formationSlot = a_slot;
-		Settings::Save();
-		spdlog::info("[VictoryEncore] formation saved to slot {}", a_slot);
-	}
-
-	void Showcase::LoadFormation(int a_slot)
-	{
-		auto& cfg = Settings::Mutable();
-		if (a_slot < 0 || a_slot >= static_cast<int>(cfg.savedFormations.size())) return;
-		const auto& saved = cfg.savedFormations[a_slot];
-		bool empty = true;
-		for (const auto& o : saved) {
-			if (o.x != 0.0f || o.y != 0.0f || o.angle != 0.0f) { empty = false; break; }
-		}
-		if (empty) return;
-		cfg.formation = saved;
-		cfg.formationSlot = a_slot;
-		Settings::Save();
-		spdlog::info("[VictoryEncore] formation loaded from slot {}", a_slot);
-	}
-
-	DancerOffset Showcase::FormationAt(int a_index) const noexcept
-	{
-		const auto& cfg = Settings::Get();
-		if (a_index < 0 || static_cast<std::size_t>(a_index) >= cfg.formation.size()) return {};
-		return cfg.formation[static_cast<std::size_t>(a_index)];
-	}
-
-	void Showcase::SetFormationAt(int a_index, const DancerOffset& a_offset)
-	{
-		auto& cfg = Settings::Mutable();
-		if (a_index < 0 || static_cast<std::size_t>(a_index) >= cfg.formation.size()) return;
-		cfg.formation[static_cast<std::size_t>(a_index)] = a_offset;
-		Settings::Save();
-	}
-
-	std::string Showcase::DancerName(int a_index) const
-	{
-		const std::string fallback = "Dancer " + std::to_string(a_index + 1);
-		// LDA-R slots: a manual assignment (player or any NPC) is the
-		// authoritative occupant of the slot.
-		if (a_index >= 0 && a_index < kActorSlots) {
-			if (auto* assigned = SlotActor(a_index)) return assigned->GetName();
-		}
-		if (a_index == 0 && winner.get()) return winner.get()->GetName();
-		if (a_index < static_cast<int>(stagePerformers.size())) {
-			if (auto* actor = stagePerformers[static_cast<std::size_t>(a_index)].get()) {
-				return actor->GetName();
-			}
-		}
-		if (a_index > 0) {
-			auto followers = CollectFollowers();
-			const std::size_t idx = static_cast<std::size_t>(a_index - 1);
-			if (idx < followers.size()) {
-				if (auto* actor = followers[idx].get()) return actor->GetName();
-			}
-		}
-		return fallback;
-	}
-
-	// ---- 1-10 person dance formation preset -----
-	// Slot order is the add order: the player is fixed at C, companions join
-	// in add order and approach C one by one to arrange around it. Assigning
-	// only stores a handle (no control-map, AI or position change), so it is
-	// safe to do directly from menu callbacks.
-
-	bool SlotUsable(RE::Actor* a_actor)
-	{
-		return a_actor && a_actor->GetParentCell() && !a_actor->IsDeleted() &&
-		       !a_actor->IsDisabled() && !a_actor->IsDead();
-	}
-
-	void Showcase::AssignSlot(int a_index, RE::Actor* a_actor)
-	{
-		if (a_index < 0 || a_index >= kActorSlots) return;
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (a_actor && a_actor != player && !SlotUsable(a_actor)) {
-			spdlog::info("[VictoryEncore] slot {} assignment rejected: actor unusable", a_index + 1);
-			return;
-		}
-		// One actor occupies at most one slot (duplicate check).
-		for (std::size_t i = 0; i < slotActors.size(); ++i) {
-			if (static_cast<int>(i) != a_index && slotActors[i] &&
-				slotActors[i].get().get() == a_actor) {
-				slotActors[i] = {};
-			}
-		}
-		slotActors[static_cast<std::size_t>(a_index)] =
-			a_actor ? a_actor->GetHandle() : RE::ActorHandle{};
-		spdlog::info("[VictoryEncore] formation slot {} assigned: {}", a_index + 1,
-			a_actor ? a_actor->GetName() : "(unassigned)");
-	}
-
-	void Showcase::ClearSlot(int a_index)
-	{
-		AssignSlot(a_index, nullptr);
-	}
-
-	RE::Actor* Showcase::SlotActor(int a_index) const
-	{
-		if (a_index < 0 || a_index >= kActorSlots) return nullptr;
-		const auto& handle = slotActors[static_cast<std::size_t>(a_index)];
-		if (!handle) return nullptr;
-		auto* actor = handle.get().get();
-		return actor && SlotUsable(actor) ? actor : nullptr;
-	}
-
-	Showcase::ActorSnapshot Showcase::ActorManagementSnapshot() const
-	{
-		ActorSnapshot snap;
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		for (int i = 0; i < kActorSlots; ++i) {
-			auto* actor = SlotActor(i);
-			snap.assigned[i] = actor != nullptr;
-			if (actor) {
-				if (!snap.count) snap.centerSlot = i;
-				++snap.count;
-				snap.names[i] = actor->GetName();
-				if (actor == player) snap.hasPlayer = true;
-			} else {
-				snap.names[i] = "Empty";
-			}
-		}
-		return snap;
-	}
-
-	// Candidates for slot assignment: the player first, then every usable
-	// actor within 2000 units (LDA-R's "actors around you" casting pool).
-	std::vector<Showcase::SlotCandidate> Showcase::SlotCandidates() const
-	{
-		std::vector<SlotCandidate> out;
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (!player || !player->GetParentCell()) return out;
-		std::unordered_set<RE::Actor*> seen{ player };
-		out.push_back({ player->GetHandle(), player->GetName(), true });
-		const auto origin = player->GetPosition();
-		auto process = [&](RE::Actor* actor) {
-			if (!actor || !SlotUsable(actor) || seen.contains(actor)) return;
-			if (actor->GetPosition().GetSquaredDistance(origin) > 2000.0f * 2000.0f) return;
-			if (auto* state = actor->AsActorState(); state && state->IsBleedingOut()) return;
-			seen.insert(actor);
-			out.push_back({ actor->GetHandle(), actor->GetName(), false });
-		};
-		auto* processLists = RE::ProcessLists::GetSingleton();
-		if (processLists) {
-			for (const auto& handle : processLists->highActorHandles) {
-				process(handle.get().get());
-			}
-		}
-		if (out.size() > 32) out.resize(32);
-		return out;
-	}
-
 	void Showcase::LoadKillmoveTable()
 	{
 		knownKillmoves.clear();
@@ -395,13 +281,6 @@ namespace VE
 		LDAAnimationClock::Get().SetOAR(LDAAnimationClock::Get().OARApi());
 		LDAAnimationClock::Get().Install();
 		ParticipantGuard::Get().InstallPlayerKillIntercept(&ShowcasePlayerKillIntercept);
-		if (!sink) {
-			sink = new AnimEventSink();
-			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-				player->AddAnimationGraphEventSink(sink);
-				sinkAttached.insert(player);
-			}
-		}
 		if (!deathSink) {
 			deathSink = new DeathEventSink();
 			if (auto* es = RE::ScriptEventSourceHolder::GetSingleton()) {
@@ -541,6 +420,14 @@ namespace VE
 		// like "Attack", "Swing", "PowerAttack", "2HMAttack", "Cast", etc.
 		// Missed events left `recentActions` / `captured` empty and silently
 		// disabled the intro kill replay.
+		// Attack end/release events (attackStop, AttackRelease, ...) are not
+		// a replayable swing: keep only the start / strike events.
+		if (low.find("stop") != std::string::npos ||
+			low.find("release") != std::string::npos ||
+			low.find("end") != std::string::npos ||
+			low.find("exit") != std::string::npos) {
+			return false;
+		}
 		static const char* kTokens[] = {
 			"attack", "swing", "melee", "slash", "thrust", "bash",
 			"cast", "spell", "bow", "crossbow", "kill", "finisher", "strike"
@@ -578,8 +465,13 @@ namespace VE
 
 	void Showcase::EnsureSink(RE::Actor* a_actor)
 	{
-		if (!a_actor || !sink || !sinkAttached.insert(a_actor).second) return;
-		a_actor->AddAnimationGraphEventSink(sink);
+		if (!a_actor || sinks.contains(a_actor)) return;
+		auto* animSink = new AnimEventSink(a_actor);
+		if (a_actor->AddAnimationGraphEventSink(animSink)) {
+			sinks.emplace(a_actor, animSink);
+		} else {
+			delete animSink;
+		}
 	}
 
 	void Showcase::RecordAction(const char* a_event, RE::Actor* a_performer)
@@ -631,7 +523,9 @@ namespace VE
 			lastFollowerKiller = RE::NiPointer<RE::Actor>{ a_performer };
 		}
 		static float g_lastCaptureLog{ -100.0f };
-		if (clock - g_lastCaptureLog >= 5.0f) {
+		static int g_captureLogCount{ 0 };
+		if (g_captureLogCount < 5 || clock - g_lastCaptureLog >= 5.0f) {
+			++g_captureLogCount;
 			g_lastCaptureLog = clock;
 			spdlog::info("[VictoryEncore] captured {}: '{}' from '{}' (total {})",
 				finisher ? "finisher" : "attack", name, a_performer->GetName(), captured.size());
@@ -678,10 +572,10 @@ namespace VE
 			item.finisher = best->finisher;
 		} else {
 			// No graph event was captured for this killer (e.g. a scripted
-			// kill or a combat mod that emits no vanilla Attack* tag). Queue a
-			// generic attack so the intro still attempts a replay on the
-			// winner instead of silently skipping the whole replay phase.
-			item.event = "AttackRelease";
+			// kill or a combat mod that emits no vanilla Attack* tag). Queue
+			// the vanilla attack start so the intro still shows the winner
+			// striking instead of skipping the replay entirely.
+			item.event = "attackStart";
 			item.finisher = false;
 			spdlog::info("[VictoryEncore] winner kill by '{}' on '{}': no attack event "
 			             "captured; using generic '{}' replay",
@@ -694,6 +588,9 @@ namespace VE
 		item.victim = RE::NiPointer<RE::Actor>{ a_victim };
 		// Replacing an equal trailing entry avoids duplicate replays when the
 		// same killmove kills several enemies in one swing.
+		spdlog::info("[VictoryEncore] winner kill recorded: winner='{}' victim='{}' event='{}'{}",
+			a_killer->GetName(), a_victim->GetName(), item.event,
+			item.finisher ? " (killmove)" : "");
 		if (!captured.empty() && captured.back().kill &&
 			captured.back().event == item.event &&
 			captured.back().performer.get() == a_killer &&
@@ -704,9 +601,6 @@ namespace VE
 			if (captured.size() >= kMaxCaptured) captured.erase(captured.begin());
 			captured.push_back(std::move(item));
 		}
-		spdlog::info("[VictoryEncore] winner kill recorded: winner='{}' victim='{}' event='{}'{}",
-			a_killer->GetName(), a_victim->GetName(), item.event,
-			item.finisher ? " (killmove)" : "");
 	}
 
 	void Showcase::NotifyDeathFallback(RE::Actor* a_dying, RE::Actor* a_killer)
@@ -1229,12 +1123,11 @@ namespace VE
 				}
 			}
 		}
-		// Only the main song starts the OAR dance idle. The intro window is
-		// reserved exclusively for the captured enemy-kill replays.
-		if (phase == Phase::kDance) {
-			ApplyStageOptions();
-			BeginDanceStage();
-		}
+		// The choreography starts together with the music: dancers begin the
+		// OAR dance idle during the intro while the captured kill replays are
+		// fired on top of it at their scheduled times.
+		ApplyStageOptions();
+		BeginDanceStage();
 		// Now-playing HUD: dance song title, or "Default Music" when
 		// VictoryEncore's custom/default music replaces the dance track.
 		SMFMenu::SetNowPlaying(customMusic ? I18n::T(I18n::Str::DefaultMusic) : song->title.c_str());
@@ -1289,12 +1182,10 @@ namespace VE
 		return true;
 	}
 
-	// 1-10 person battle formation preset:
-	//   * Player (or lead winner in NPC mode) is fixed at C.
-	//   * Companions are ordered by add order (formation slots), then winners,
-	//     then configured dance partners.
-	//   * Each companion approaches C with a staggered delay and stops on its
-	//     surrounding ring spot: first 6 at r=150, remaining (up to 9) at r=245.
+	// Stage cast: the center actor (C position) plus the other winners and
+	// configured dance partners (capped by maxDancers). Everyone is moved to
+	// the MMD Stage platform: C at the stage centre facing the audience, the
+	// others on the surrounding ring.
 	void Showcase::AddStagePerformers(const std::vector<RE::NiPointer<RE::Actor>>& a_actors,
 		RE::Actor* a_center)
 	{
@@ -1302,12 +1193,8 @@ namespace VE
 		const auto& cfg = Settings::Get();
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		RE::Actor* centerActor = nullptr;
-		if (a_center && !a_center->IsDead() && !a_center->IsDisabled()) {
-			centerActor = a_center;
-		}
-		if (!centerActor) {
-			centerActor = (!npcMode && player && !player->IsDead()) ? player : nullptr;
-		}
+		if (a_center && !a_center->IsDead() && !a_center->IsDisabled()) centerActor = a_center;
+		if (!centerActor) centerActor = (!npcMode && player && !player->IsDead()) ? player : nullptr;
 		if (!centerActor) {
 			for (const auto& handle : a_actors) {
 				if (auto* a = handle.get(); a && !a->IsDead()) { centerActor = a; break; }
@@ -1315,7 +1202,8 @@ namespace VE
 		}
 		if (!centerActor) return;
 
-		const std::size_t limit = static_cast<std::size_t>((std::clamp)(cfg.maxDancers, 1, 10));
+		const std::size_t limit = static_cast<std::size_t>((std::clamp)(
+			cfg.maxDancers, 1, static_cast<int>(Settings::kMaxDancerSlots)));
 		std::unordered_set<RE::Actor*> cast{ centerActor };
 		stagePerformers.push_back(RE::NiPointer<RE::Actor>{ centerActor });
 		const auto add = [&](RE::Actor* a_actor) {
@@ -1324,7 +1212,6 @@ namespace VE
 			if (stagePerformers.size() >= limit) return;
 			stagePerformers.push_back(RE::NiPointer<RE::Actor>{ a_actor });
 		};
-		for (int i = 0; i < kActorSlots; ++i) add(SlotActor(i));
 		for (const auto& handle : a_actors) add(handle.get());
 		if (!npcMode && cfg.addPartners) {
 			const auto followers = CollectFollowers();
@@ -1335,45 +1222,179 @@ namespace VE
 				}
 			}
 		}
+		if (stagePerformers.size() > limit) stagePerformers.resize(limit);
 
-		// Fix C position: center actor stays at this absolute point.
-		cCenter = centerActor->GetPosition();
-		cYaw = centerActor->GetAngleZ(); // radians (CommonLib stores angles in radians)
-		centerActor->SetPosition(cCenter, true);
-		centerActor->SetRotationZ(cYaw);
+		ResolveStageCell();
+		const bool useStage = stageCell != nullptr;
+		if (useStage) {
+			cCenter = RE::NiPoint3{ 0.0f, 0.0f, kStageFloorZ };
+			cYaw = 0.0f; // facing +Y, toward the audience
+		} else {
+			cCenter = centerActor->GetPosition();
+			cYaw = centerActor->GetAngleZ(); // radians
+		}
 
-		// Build staggered approach queue in add order.
+		// Capture everyone's pre-show state BEFORE moving anybody.
+		for (const auto& handle : stagePerformers) CaptureBackupFor(handle);
+
+		stageAnchors.clear();
 		approachQueue.clear();
+		if (useStage) {
+			for (std::size_t i = 0; i < stagePerformers.size(); ++i) {
+				auto* actor = stagePerformers[i].get();
+				if (!actor) continue;
+				RE::NiPoint3 pos = cCenter;
+				float yaw = cYaw;
+				if (i > 0) RingSlot(i - 1, pos, yaw);
+				StageAnchor anchor;
+				anchor.actor = stagePerformers[i];
+				anchor.pos = pos;
+				anchor.yaw = yaw;
+				stageAnchors.push_back(anchor);
+				const auto from = actor->GetPosition();
+				auto* fromCell = actor->GetParentCell();
+				TeleportToStage(actor, pos, yaw);
+				spdlog::info("[VictoryEncore] stage entry: '{}' slot={} -> ({:.0f}, {:.0f}, {:.0f}) "
+				             "yaw={:.0f}deg (from cell 0x{:08X} at ({:.0f}, {:.0f}, {:.0f}))",
+					actor->GetName(), i, pos.x, pos.y, pos.z, yaw * 57.29578f,
+					fromCell ? fromCell->GetFormID() : 0u, from.x, from.y, from.z);
+			}
+			stageAnchorTimer = kStageAnchorSeconds;
+			stageLightingState = -1;
+		} else {
+			centerActor->SetPosition(cCenter, true);
+			centerActor->SetRotationZ(cYaw);
+			for (std::size_t i = 1; i < stagePerformers.size(); ++i) {
+				auto* actor = stagePerformers[i].get();
+				if (!actor) continue;
+				RE::NiPoint3 target{};
+				float targetYaw = 0.0f;
+				RingSlot(i - 1, target, targetYaw);
+				ApproachState st;
+				st.actor = stagePerformers[i];
+				st.startPos = actor->GetPosition();
+				st.targetPos = target;
+				st.startYaw = actor->GetAngleZ();
+				st.targetYaw = targetYaw;
+				st.delay = static_cast<float>(i - 1) * 0.16f;
+				st.duration = 0.70f;
+				approachQueue.push_back(std::move(st));
+			}
+		}
+		spdlog::info("[VictoryEncore] stage cast built: count={} center='{}' at ({:.0f}, {:.0f}, {:.0f}) stage={}",
+			stagePerformers.size(), centerActor->GetName(), cCenter.x, cCenter.y, cCenter.z,
+			useStage ? "MMD Stage" : "fallback (current location)");
+	}
+
+	// Ring slot around C: first 6 companions at r=150, remaining up to 9 at
+	// r=245. Angles and yaw are in radians.
+	bool Showcase::RingSlot(std::size_t a_order, RE::NiPoint3& a_pos, float& a_yaw) const
+	{
 		constexpr float kPi = 3.14159265358979323846f;
 		const float cYawDeg = cYaw * 180.0f / kPi;
-		constexpr float kInnerRadius = 150.0f;
-		constexpr float kRingStep = 95.0f;
-		constexpr int   kRingCapacity = 6;
-		constexpr float kApproachDelay = 0.16f;
-		constexpr float kApproachDuration = 0.70f;
-		for (std::size_t i = 1; i < stagePerformers.size(); ++i) {
-			auto* actor = stagePerformers[i].get();
-			if (!actor) continue;
-			const std::size_t order = i - 1;
-			const int ring = static_cast<int>(order / kRingCapacity);
-			const int slotInRing = static_cast<int>(order % kRingCapacity);
-			const float radius = kInnerRadius + static_cast<float>(ring) * kRingStep;
-			const float angleDeg = cYawDeg + 30.0f + static_cast<float>(ring) * 30.0f +
-				static_cast<float>(slotInRing) * (360.0f / static_cast<float>(kRingCapacity));
-			const float rad = angleDeg * kPi / 180.0f;
-			ApproachState st;
-			st.actor = stagePerformers[i];
-			st.startPos = actor->GetPosition();
-			st.targetPos = RE::NiPoint3{ cCenter.x + std::cos(rad) * radius,
-				cCenter.y + std::sin(rad) * radius, cCenter.z };
-			st.startYaw = actor->GetAngleZ();
-			st.targetYaw = angleDeg + 180.0f;
-			st.delay = static_cast<float>(order) * kApproachDelay;
-			st.duration = kApproachDuration;
-			approachQueue.push_back(std::move(st));
+		const int ring = static_cast<int>(a_order / kRingCapacity);
+		const int slotInRing = static_cast<int>(a_order % kRingCapacity);
+		const float radius = kRingInnerRadius + static_cast<float>(ring) * kRingStep;
+		const float angleDeg = cYawDeg + 30.0f + static_cast<float>(ring) * 30.0f +
+			static_cast<float>(slotInRing) * (360.0f / static_cast<float>(kRingCapacity));
+		const float rad = angleDeg * kPi / 180.0f;
+		a_pos = RE::NiPoint3{ cCenter.x + std::cos(rad) * radius,
+			cCenter.y + std::sin(rad) * radius, cCenter.z };
+		a_yaw = (angleDeg + 180.0f) * kPi / 180.0f;
+		return true;
+	}
+
+	void Showcase::ResolveStageCell()
+	{
+		if (stageCell) return;
+		auto* form = RE::TESForm::LookupByEditorID(kStageCellEditorID);
+		if (form) stageCell = form->As<RE::TESObjectCELL>();
+		if (!stageCell) {
+			if (!stageResolved) {
+				stageResolved = true;
+				spdlog::warn("[VictoryEncore] MMD Stage cell '{}' not found (is mmdsteage.esp "
+				             "enabled?); falling back to the current location",
+					kStageCellEditorID);
+			}
+			return;
 		}
-		spdlog::info("[VictoryEncore] 1-10 formation built: count={} center='{}' at ({:.0f}, {:.0f}, {:.0f})",
-			stagePerformers.size(), centerActor->GetName(), cCenter.x, cCenter.y, cCenter.z);
+		stageResolved = true;
+		spdlog::info("[VictoryEncore] MMD Stage cell resolved: '{}' formID=0x{:08X} interior={} attached={}",
+			kStageCellEditorID, stageCell->GetFormID(), stageCell->IsInteriorCell(),
+			stageCell->IsAttached());
+	}
+
+	void Showcase::TeleportToStage(RE::Actor* a_actor, const RE::NiPoint3& a_pos, float a_yaw)
+	{
+		if (!a_actor || !stageCell) return;
+		MoveRefTo(a_actor, stageCell, nullptr, a_pos, RE::NiPoint3{ 0.0f, 0.0f, a_yaw });
+	}
+
+	void Showcase::ApplyStageLighting(bool a_lit)
+	{
+		if (!stageCell) return;
+		int decor = 0;
+		int triggers = 0;
+		int changed = 0;
+		stageCell->ForEachReference([&](RE::TESObjectREFR& a_target) {
+			auto* refr = &a_target;
+			auto* base = refr->GetBaseObject();
+			if (!base) return RE::BSContainer::ForEachResult::kContinue;
+			// The mod's activator script toggles the stage lights on its own;
+			// keep it disabled for the whole performance so it cannot fight
+			// our intro-dark / main-lit control.
+			if (IsStageTriggerBase(base)) {
+				++triggers;
+				if (!refr->IsDisabled()) {
+					refr->Disable();
+					++changed;
+				}
+				return RE::BSContainer::ForEachResult::kContinue;
+			}
+			if (!IsStageDecorBase(base)) return RE::BSContainer::ForEachResult::kContinue;
+			++decor;
+			if (a_lit) {
+				EnableRef(refr);
+			} else {
+				if (!refr->IsDisabled()) ++changed;
+				refr->Disable();
+			}
+			return RE::BSContainer::ForEachResult::kContinue;
+		});
+		spdlog::info("[VictoryEncore] stage lighting -> {} (decorRefs={} triggerRefs={} changed={})",
+			a_lit ? "LIT" : "DARK", decor, triggers, changed);
+	}
+
+	// Applies the requested lighting once the stage cell is actually loaded
+	// (the teleport loads it asynchronously) and de-duplicates per state.
+	void Showcase::EnsureStageLighting(bool a_lit)
+	{
+		if (!stageCell) return;
+		const int want = a_lit ? 1 : 0;
+		if (stageLightingState == want) return;
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player || player->GetParentCell() != stageCell) return;
+		if (!stageCell->IsAttached()) return;
+		ApplyStageLighting(a_lit);
+		stageLightingState = want;
+	}
+
+	void Showcase::UpdateStageAnchors(float a_delta)
+	{
+		if (stageAnchors.empty()) return;
+		if (stageAnchorTimer > 0.0f) stageAnchorTimer -= a_delta;
+		const bool pin = stageAnchorTimer > 0.0f;
+		if (!pin) {
+			stageAnchors.clear();
+			return;
+		}
+		for (const auto& anchor : stageAnchors) {
+			auto* actor = anchor.actor.get();
+			if (!actor || actor->IsDead()) continue;
+			if (stageCell && actor->GetParentCell() != stageCell) continue;
+			actor->SetPosition(anchor.pos, true);
+			actor->SetRotationZ(anchor.yaw);
+		}
 	}
 
 	void Showcase::UpdateFormationApproach(float a_delta)
@@ -1389,24 +1410,26 @@ namespace VE
 			const float ease = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
 			const RE::NiPoint3 pos = st.startPos + (st.targetPos - st.startPos) * ease;
 			actor->SetPosition(pos, true);
+			constexpr float kPi = 3.14159265358979323846f;
 			float deltaYaw = st.targetYaw - st.startYaw;
-			while (deltaYaw > 180.0f) deltaYaw -= 360.0f;
-			while (deltaYaw < -180.0f) deltaYaw += 360.0f;
+			while (deltaYaw > kPi) deltaYaw -= 2.0f * kPi;
+			while (deltaYaw < -kPi) deltaYaw += 2.0f * kPi;
 			actor->SetRotationZ(st.startYaw + deltaYaw * ease);
 			if (t >= 1.0f) st.done = true;
 		}
 	}
 
 	// Mid-dance partner pull: configured dance partners that were not on
-	// stage at showcase start are pulled into the next free formation ring
-	// slot while the dance runs (checked every 2 s), so a partner that
-	// lagged behind or arrived late still joins the number.
+	// stage at showcase start are pulled onto the stage while the dance runs
+	// (checked every 2 s), so a partner that lagged behind or arrived late
+	// still joins the number.
 	void Showcase::PullDancePartners()
 	{
 		if (npcMode || previewMode || phase != Phase::kDance) return;
 		const auto& cfg = Settings::Get();
 		if (!cfg.addPartners || cfg.dancePartners.empty()) return;
-		const std::size_t limit = static_cast<std::size_t>((std::clamp)(cfg.maxDancers, 1, 10));
+		const std::size_t limit = static_cast<std::size_t>((std::clamp)(
+			cfg.maxDancers, 1, static_cast<int>(Settings::kMaxDancerSlots)));
 		if (stagePerformers.size() >= limit) return;
 
 		const auto followers = CollectFollowers();
@@ -1423,85 +1446,136 @@ namespace VE
 
 				// Append-only backup of the arrival's pre-show state so the
 				// restore still returns everyone to their original spot.
-				StageBackup b;
-				b.actor = handle;
-				b.position = f->GetPosition();
-				b.collision = f->HasCollision();
-				b.aiEnabled = f->IsAIEnabled();
-				if (auto* cc = f->GetCharController()) {
-					b.hasCharController = true;
-					b.ccNoSim = cc->flags.any(RE::CHARACTER_FLAGS::kNoSim);
-					b.ccNoCharacterCollisions =
-						cc->flags.any(RE::CHARACTER_FLAGS::kNoCharacterCollisions);
-					b.ccNotPushable = cc->flags.any(RE::CHARACTER_FLAGS::kNotPushablePermanent);
-					b.ccGravity = cc->gravity;
-				}
-				stageBackup.push_back(b);
-
+				CaptureBackupFor(handle);
 				stagePerformers.push_back(handle);
 				ParticipantGuard::Get().Protect(stagePerformers);
+
+				const std::size_t order = stagePerformers.size() - 2;
+				if (stageCell) {
+					RE::NiPoint3 target{};
+					float targetYaw = 0.0f;
+					RingSlot(order, target, targetYaw);
+					StageAnchor anchor;
+					anchor.actor = handle;
+					anchor.pos = target;
+					anchor.yaw = targetYaw;
+					stageAnchors.push_back(anchor);
+					stageAnchorTimer = (std::max)(stageAnchorTimer, 0.8f);
+					TeleportToStage(f, target, targetYaw);
+					spdlog::info("[VictoryEncore] dance partner '{}' pulled onto the stage "
+					             "(slot {} at ({:.0f}, {:.0f}, {:.0f}))",
+						f->GetName(), stagePerformers.size() - 1, target.x, target.y, target.z);
+				} else {
+					ApproachState st;
+					st.actor = handle;
+					st.startPos = f->GetPosition();
+					RingSlot(order, st.targetPos, st.targetYaw);
+					st.startYaw = f->GetAngleZ();
+					st.delay = 0.0f;
+					st.duration = 0.70f;
+					approachQueue.push_back(std::move(st));
+					spdlog::info("[VictoryEncore] dance partner '{}' pulled into the formation "
+					             "(slot {})", f->GetName(), stagePerformers.size() - 1);
+				}
+
 				ApplyStageOptions();
 				// A partner joining mid-dance must also dance: register her
 				// graph character for the clock and join the OAR trigger.
 				const void* ch = CharacterInstance(f);
 				danceClockTargets.push_back({ handle, ch });
 				DancePlayback::Get().AddPerformer(f, ch);
-
-				// Same ring layout as AddStagePerformers.
-				constexpr float kPi = 3.14159265358979323846f;
-				const float cYawDeg = cYaw * 180.0f / kPi;
-				constexpr float kInnerRadius = 150.0f;
-				constexpr float kRingStep = 95.0f;
-				constexpr int   kRingCapacity = 6;
-				const std::size_t order = stagePerformers.size() - 2;
-				const int ring = static_cast<int>(order / kRingCapacity);
-				const int slotInRing = static_cast<int>(order % kRingCapacity);
-				const float radius = kInnerRadius + static_cast<float>(ring) * kRingStep;
-				const float angleDeg = cYawDeg + 30.0f + static_cast<float>(ring) * 30.0f +
-					static_cast<float>(slotInRing) * (360.0f / static_cast<float>(kRingCapacity));
-				const float rad = angleDeg * kPi / 180.0f;
-				ApproachState st;
-				st.actor = handle;
-				st.startPos = f->GetPosition();
-				st.targetPos = RE::NiPoint3{ cCenter.x + std::cos(rad) * radius,
-					cCenter.y + std::sin(rad) * radius, cCenter.z };
-				st.startYaw = f->GetAngleZ();
-				st.targetYaw = angleDeg + 180.0f;
-				st.delay = 0.0f;
-				st.duration = 0.70f;
-				approachQueue.push_back(std::move(st));
-
-				spdlog::info("[VictoryEncore] dance partner '{}' pulled into the formation "
-				             "(slot {})", f->GetName(), stagePerformers.size() - 1);
 			}
 		}
+	}
+
+	void Showcase::CaptureBackupFor(const RE::NiPointer<RE::Actor>& a_handle)
+	{
+		auto* actor = a_handle.get();
+		if (!actor) return;
+		for (const auto& existing : stageBackup) {
+			if (existing.actor.get() == actor) return;
+		}
+		StageBackup b;
+		b.actor = a_handle;
+		b.position = actor->GetPosition();
+		b.angle = actor->GetAngle();
+		b.cell = actor->GetParentCell();
+		b.world = actor->GetWorldspace();
+		b.scene = actor->GetCurrentScene();
+		b.combatTarget = actor->GetActorRuntimeData().currentCombatTarget;
+		b.collision = actor->HasCollision();
+		b.aiEnabled = actor->IsAIEnabled();
+		if (auto* cc = actor->GetCharController()) {
+			b.hasCharController = true;
+			b.ccNoSim = cc->flags.any(RE::CHARACTER_FLAGS::kNoSim);
+			b.ccNoCharacterCollisions = cc->flags.any(RE::CHARACTER_FLAGS::kNoCharacterCollisions);
+			b.ccNotPushable = cc->flags.any(RE::CHARACTER_FLAGS::kNotPushablePermanent);
+			b.ccGravity = cc->gravity;
+		}
+		stageBackup.push_back(b);
 	}
 
 	void Showcase::ClearStagePerformers()
 	{
 		ParticipantGuard::Get().Unprotect();
 		approachQueue.clear();
+		stageAnchors.clear();
+		stageAnchorTimer = 0.0f;
+		bool leftStage = false;
 		for (const auto& backup : stageBackup) {
-			if (auto* actor = backup.actor.get(); actor && !actor->IsDead()) {
-				actor->SetPosition(backup.position, true);
-				actor->SetCollision(backup.collision);
-				actor->EnableAI(backup.aiEnabled);
-				if (backup.hasCharController) {
-					if (auto* cc = actor->GetCharController()) {
-						if (backup.ccNoSim) cc->flags.set(RE::CHARACTER_FLAGS::kNoSim);
-						else cc->flags.reset(RE::CHARACTER_FLAGS::kNoSim);
-						if (backup.ccNoCharacterCollisions)
-							cc->flags.set(RE::CHARACTER_FLAGS::kNoCharacterCollisions);
-						else cc->flags.reset(RE::CHARACTER_FLAGS::kNoCharacterCollisions);
-						if (backup.ccNotPushable)
-							cc->flags.set(RE::CHARACTER_FLAGS::kNotPushablePermanent);
-						else cc->flags.reset(RE::CHARACTER_FLAGS::kNotPushablePermanent);
-						cc->gravity = backup.ccGravity;
-					}
+			auto* actor = backup.actor.get();
+			if (!actor || actor->IsDead()) continue;
+			// Return to the original place (and cell) first: MoveTo_Impl
+			// reloads the original cell when the encore moved us to the stage.
+			if (backup.cell && actor->GetParentCell() != backup.cell) {
+				leftStage = true;
+				spdlog::info("[VictoryEncore] stage exit: '{}' back to cell 0x{:08X} at "
+				             "({:.0f}, {:.0f}, {:.0f})",
+					actor->GetName(), backup.cell->GetFormID(),
+					backup.position.x, backup.position.y, backup.position.z);
+				MoveRefTo(actor, backup.cell, backup.world, backup.position, backup.angle);
+			}
+			actor->SetPosition(backup.position, true);
+			actor->SetRotationZ(backup.angle.z);
+			actor->SetCollision(backup.collision);
+			actor->EnableAI(backup.aiEnabled);
+			if (backup.hasCharController) {
+				if (auto* cc = actor->GetCharController()) {
+					if (backup.ccNoSim) cc->flags.set(RE::CHARACTER_FLAGS::kNoSim);
+					else cc->flags.reset(RE::CHARACTER_FLAGS::kNoSim);
+					if (backup.ccNoCharacterCollisions)
+						cc->flags.set(RE::CHARACTER_FLAGS::kNoCharacterCollisions);
+					else cc->flags.reset(RE::CHARACTER_FLAGS::kNoCharacterCollisions);
+					if (backup.ccNotPushable)
+						cc->flags.set(RE::CHARACTER_FLAGS::kNotPushablePermanent);
+					else cc->flags.reset(RE::CHARACTER_FLAGS::kNotPushablePermanent);
+					cc->gravity = backup.ccGravity;
+				}
+			}
+			// Resume the scene that was interrupted by the dance (best effort:
+			// the scene may have finished meanwhile, the engine ignores stale
+			// scene pointers) and re-link the combat target so the fight the
+			// dancer was pulled out of continues where it left off.
+			if (backup.scene) {
+				actor->SetCurrentScene(backup.scene);
+				spdlog::info("[VictoryEncore] scene restored for '{}'", actor->GetName());
+			}
+			if (backup.combatTarget) {
+				if (auto* target = backup.combatTarget.get().get(); target && !target->IsDead()) {
+					actor->GetActorRuntimeData().currentCombatTarget = backup.combatTarget;
+					spdlog::info("[VictoryEncore] combat resumed for '{}' -> '{}'",
+						actor->GetName(), target->GetName());
 				}
 			}
 		}
 		stageBackup.clear();
+		if (leftStage && stageCell && stageCell->IsAttached()) {
+			// Leave the stage lit again for the next visitor.
+			ApplyStageLighting(true);
+		}
+		// Force a fresh lighting pass on the next stage entry (the cell may
+		// have been unloaded/reloaded meanwhile).
+		stageLightingState = -1;
 		for (const auto& handle : stagePerformers) {
 			auto* actor = handle.get();
 			if (actor && !actor->IsDead()) {
@@ -1514,24 +1588,9 @@ namespace VE
 
 	void Showcase::CaptureStageBackup()
 	{
-		stageBackup.clear();
-		for (const auto& handle : stagePerformers) {
-			auto* actor = handle.get();
-			if (!actor) continue;
-			StageBackup b;
-			b.actor = handle;
-			b.position = actor->GetPosition();
-			b.collision = actor->HasCollision();
-			b.aiEnabled = actor->IsAIEnabled();
-			if (auto* cc = actor->GetCharController()) {
-				b.hasCharController = true;
-				b.ccNoSim = cc->flags.any(RE::CHARACTER_FLAGS::kNoSim);
-				b.ccNoCharacterCollisions = cc->flags.any(RE::CHARACTER_FLAGS::kNoCharacterCollisions);
-				b.ccNotPushable = cc->flags.any(RE::CHARACTER_FLAGS::kNotPushablePermanent);
-				b.ccGravity = cc->gravity;
-			}
-			stageBackup.push_back(b);
-		}
+		// Additive: actors already backed up (and possibly already moved to
+		// the stage) keep their original pre-show snapshot.
+		for (const auto& handle : stagePerformers) CaptureBackupFor(handle);
 	}
 
 	void Showcase::EnforceUnequip()
@@ -1616,7 +1675,6 @@ namespace VE
 			actor->EnableAI(false);
 		}
 		EnforceUnequip();
-		HUDGate::Get().Configure(cfg.toggleMenus, cfg.toggleNotifications);
 		// Dancing hides every HUD movie (restored by RestoreCamera on Space).
 		HUDGate::Get().SetAllHidden(true);
 	}
@@ -1635,6 +1693,20 @@ namespace VE
 			}
 		}
 		return nullptr;
+	}
+
+	// The animation graph pointer can change while the actor streams into the
+	// stage cell; keep the per-dancer character pointer fresh so the OAR clip
+	// clock keeps matching the dancer.
+	void Showcase::RefreshDanceTargets()
+	{
+		for (auto& target : danceClockTargets) {
+			auto* actor = target.actor.get();
+			if (!actor) continue;
+			if (const void* ch = CharacterInstance(actor); ch && ch != target.character) {
+				target.character = ch;
+			}
+		}
 	}
 
 	void Showcase::BeginDanceStage()
@@ -1857,20 +1929,47 @@ namespace VE
 		else musicTimer += a_delta;
 		lastMusicPos = pos;
 
+		// Intro = dark stage: all stage lights / audience / FX are switched
+		// off as soon as the stage cell is loaded.
+		EnsureStageLighting(false);
+
+		// The dance runs from the first beat of the intro; the kill replays
+		// fire on top of it.
+		if (ActiveSongMode() == DanceMode::kLdaR) {
+			targetRefreshTimer += a_delta;
+			if (targetRefreshTimer >= 0.5f) {
+				targetRefreshTimer = 0.0f;
+				RefreshDanceTargets();
+			}
+			LDAAnimationClock::Get().SetSeconds(musicTimer);
+			DancePlayback::Get().Update(a_delta, danceClockTargets, true);
+		}
+
 		// Showcase camera: locked to the song track around the dancer.
 		LDACameraController::Get().Update(a_delta, musicTimer);
 
 		// Strictly inside [0, introEnd): fire every scheduled enemy-kill
-		// replay whose start time has been reached. Dance playback is NOT
-		// running in this phase, so replays cannot be evicted by OAR idle.
+		// replay whose start time has been reached.
 		if (segmentTimes.size() == plan.size()) {
 			while (planIndex < plan.size() && musicTimer >= segmentTimes[planIndex]) {
-				// Let the showcase-start stage transition (sheathe/unequip) settle
-				// before the first replay event fires, so the replay animation is
-				// not swallowed by the equipment animation.
+				// Let the showcase-start stage transition (teleport/unequip)
+				// settle before the first replay event fires.
 				if (planIndex == 0 && musicTimer < 0.35f) break;
 				TriggerSegment(planIndex);
 				++planIndex;
+			}
+		}
+
+		unequipCheckTimer += a_delta;
+		if (unequipCheckTimer >= 1.0f) {
+			unequipCheckTimer = 0.0f;
+			EnforceUnequip();
+		}
+		if (ActiveSongMode() == DanceMode::kLdaR) {
+			for (const auto& handle : stagePerformers) {
+				if (auto* actor = handle.get(); actor && !actor->IsDead()) {
+					LDAFacialController::Get().Update(musicTimer, actor);
+				}
 			}
 		}
 		if (musicTimer >= introEnd) EndIntro();
@@ -1885,10 +1984,11 @@ namespace VE
 		plan.clear();
 		segmentTimes.clear();
 		planIndex = 0;
-		// Stage options (TCL, AI, weapon unequip, NPC combat/scene cleanup)
-		// first so the OAR dance idle can take hold on the dance kick.
+		// Main song: lights back on, dancers lit by the stage lights. The
+		// dance is already running since the first beat of the intro, so the
+		// choreography stays in sync with the song clock.
 		ApplyStageOptions();
-		BeginDanceStage();
+		EnsureStageLighting(true);
 	}
 
 	void Showcase::UpdateDance(float a_delta)
@@ -1905,7 +2005,13 @@ namespace VE
 			musicTimer += a_delta;
 		}
 		lastMusicPos = pos;
+		EnsureStageLighting(true);
 		if (ActiveSongMode() == DanceMode::kLdaR) {
+			targetRefreshTimer += a_delta;
+			if (targetRefreshTimer >= 0.5f) {
+				targetRefreshTimer = 0.0f;
+				RefreshDanceTargets();
+			}
 			LDAAnimationClock::Get().SetSeconds(musicTimer);
 			DancePlayback::Get().Update(a_delta, danceClockTargets, true);
 		}
@@ -2092,40 +2198,15 @@ namespace VE
 			}
 		}
 
-		if (!performanceActive) {
-			if (pendingDismiss.exchange(false, std::memory_order_acq_rel)) {
-				DismissDancers();
-			}
-			if (const int slot = pendingFormationSlot.exchange(-1, std::memory_order_acq_rel); slot >= 0) {
-				LoadFormation(slot);
-			}
-			if (const int packed = pendingActorAction.exchange(0, std::memory_order_acq_rel); packed != 0) {
-				const auto action = static_cast<ActorAction>(packed / 16);
-				const int slot = packed % 16;
-				switch (action) {
-				case ActorAction::Remove:
-					ClearSlot(slot);
-					break;
-				case ActorAction::Player:
-					if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-						AssignSlot(slot, player);
-					}
-					break;
-				default:
-					break;
-				}
-			}
-		} else {
+		if (performanceActive) {
 			if (!menuOpen) pendingPreviewRequest.store(0, std::memory_order_release);
-			pendingDismiss.store(false, std::memory_order_release);
-			pendingFormationSlot.store(-1, std::memory_order_release);
-			pendingActorAction.store(0, std::memory_order_release);
 			ParticipantGuard::Get().Enforce();
 		}
 
 		clock += a_delta;
 		HandleSceneHotkeys(a_delta);
 		UpdateFormationApproach(a_delta);
+		UpdateStageAnchors(a_delta);
 
 		// Liveness heartbeat: one line every 2 s while a show/preview runs.
 		// If these stop appearing, the main-thread tick path died.
@@ -2157,6 +2238,10 @@ namespace VE
 		const auto& cfg = Settings::Get();
 		if (!cfg.playerVictory && !cfg.followerVictory && !cfg.npcVictory) return;
 
+		// Attack/kill animation capture sinks: attach lazily now that the
+		// player and its animation graph really exist (at plugin load the
+		// player singleton is not available yet).
+		EnsureSink(player);
 		const auto followers = CollectFollowers();
 		bool followerInCombat = false;
 		for (const auto& handle : followers) {

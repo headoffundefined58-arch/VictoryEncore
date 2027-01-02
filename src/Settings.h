@@ -6,17 +6,9 @@
 
 namespace VE
 {
-	struct DancerOffset
-	{
-		float x{ 0.0f };
-		float y{ 0.0f };
-		float angle{ 0.0f };
-	};
-
 	struct Settings
 	{
 		static constexpr std::size_t kMaxDancerSlots = 10;
-		static constexpr std::size_t kFormationSlots = 4;
 
 		// User-facing switches (SMF menu, auto-saved).
 		bool                     playerVictory{ true };
@@ -48,13 +40,6 @@ namespace VE
 		int                                         maxDancers{ 10 };
 		bool                                        unequipWeapons{ true };
 		bool                                        unequipShield{ true };
-		bool                                        useTCL{ false };
-		bool                                        toggleAI{ true };
-		bool                                        toggleMenus{ false };
-		bool                                        toggleNotifications{ false };
-		std::array<DancerOffset, kMaxDancerSlots>   formation{};
-		std::array<std::array<DancerOffset, kMaxDancerSlots>, kFormationSlots> savedFormations{};
-		int                                         formationSlot{ 0 };
 
 		[[nodiscard]] float VolumeRatio() const noexcept { return static_cast<float>(musicVolumePct) / 100.0f; }
 
